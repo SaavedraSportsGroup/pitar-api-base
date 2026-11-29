@@ -10,9 +10,9 @@ API REST del proyecto PITAR (Express 5 · ESM · MySQL · JWT).
 ## Instalación local
 
 ```bash
-npm install
+pnpm install
 cp .env.example .env   # completa las variables
-npm run dev
+pnpm dev
 ```
 
 La API escucha en `http://localhost:${PORT}` (o `DEFAULT_PORT`).

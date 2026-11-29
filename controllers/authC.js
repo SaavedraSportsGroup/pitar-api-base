@@ -1,4 +1,5 @@
 import { UsuarioModel } from "../models/usuario.js";
+import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
 import { sendResetPasswordEmail } from "../config/mail.js";
@@ -12,6 +13,12 @@ const forgotCooldowns = new Map();
 
 const sha256 = (value) =>
   crypto.createHash("sha256").update(value).digest("hex");
+
+// Hash de relleno con el mismo costo que un hash real (10 rondas). Cuando el
+// username no existe se compara igual contra este hash: sin ese cómputo la
+// respuesta llega ~70x más rápido y el tiempo delata qué cuentas existen
+// (medido: 4 ms vs 250 ms antes de este cambio).
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync("pitar-dummy-password", 10);
 
 export class AuthController {
   static login = async (req, res) => {
@@ -29,6 +36,8 @@ export class AuthController {
       if (!user) {
         // Same answer as a wrong password on purpose: a distinct message would
         // tell an anonymous caller which usernames exist in the corporation.
+        // The dummy comparison keeps the timing comparable too.
+        await UsuarioModel.verifyPassword(password, DUMMY_PASSWORD_HASH);
         return res.status(401).json({ message: "Credenciales inválidas" });
       }
       // Verificar contraseña

@@ -18,6 +18,7 @@ const BASE_SELECT = `
   ,   pa.id_arbitro_des
   ,   des.username                                AS des_codigo
   ,   des.email                                   AS des_email
+  ,   des_e.telefono                              AS des_telefono
   ,   CONCAT(des_e.nombres, ' ', des_e.apellidos) AS des_nombre
   ,   pa.id_arbitro_act
   ,   act.username                                AS act_codigo

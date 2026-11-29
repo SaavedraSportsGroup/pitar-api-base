@@ -27,7 +27,9 @@ export class AuthController {
       // Buscar usuario por username
       const user = await UsuarioModel.getUserCredentials(username);
       if (!user) {
-        return res.status(401).json({ message: "Usuario no encontrado" });
+        // Same answer as a wrong password on purpose: a distinct message would
+        // tell an anonymous caller which usernames exist in the corporation.
+        return res.status(401).json({ message: "Credenciales inválidas" });
       }
       // Verificar contraseña
       const isPasswordValid = await UsuarioModel.verifyPassword(

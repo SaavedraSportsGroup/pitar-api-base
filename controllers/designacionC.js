@@ -1,6 +1,7 @@
 import { DesignacionModel } from "../models/designacion.js";
 import { CampeonatoModel } from "../models/campeonato.js";
 import { sendDesignacionEmail } from "../config/mail.js";
+import { NotificacionModel } from "../models/notificacion.js";
 
 const invalidId = (raw) => {
   const n = Number(raw);
@@ -127,16 +128,55 @@ const liberarFranja = async (fila) => {
   }
 };
 
-// Fire-and-forget email to the designated referee. sendDesignacionEmail never
-// throws, so failures only reach the console.
-const notificarDesignacion = (fila) => {
-  if (!fila?.des_email) return;
+// Text of the in-app notice. Same trigger as the email: creating the
+// designation and changing the designated referee. Editing only "quién actuó"
+// and removing the designation do not notify.
+const textoNotificacion = (fila, partido, tipo) => {
+  const funcion = `${fila.funcion_codigo} (${fila.funcion_nombre})`;
+  const cuando = [formatearFecha(partido.fecha), partido.hora?.slice(0, 5)]
+    .filter(Boolean)
+    .join(" ");
+  const lugar = partido.lugar ? ` en ${partido.lugar}` : "";
+  return tipo === "designacion_cambiada"
+    ? `Ahora arbitrás como ${funcion} el partido ${fila.codigo_partido} del ${cuando}${lugar}.`
+    : `Te designaron como ${funcion} para el partido ${fila.codigo_partido} del ${cuando}${lugar}.`;
+};
+
+// Fire-and-forget notification of the designated referee: the in-app notice
+// (the sidebar tray) and the email. Neither failure may reach the response, so
+// both stay inside this block; sendDesignacionEmail itself never throws.
+const notificarDesignacion = (fila, tipo = "designacion_asignada") => {
+  if (!fila?.id_arbitro_des) return;
   (async () => {
-    const partido = await DesignacionModel.datosPartido({
-      idCampeonato: fila.id_campeonato,
-      codigoPartido: fila.codigo_partido,
-    });
+    let partido;
+    try {
+      partido = await DesignacionModel.datosPartido({
+        idCampeonato: fila.id_campeonato,
+        codigoPartido: fila.codigo_partido,
+      });
+    } catch (error) {
+      console.error("Error al leer el partido para notificar:", error.message);
+      return;
+    }
     if (!partido) return;
+
+    try {
+      await NotificacionModel.create({
+        idEmpleado: fila.id_arbitro_des,
+        tipo,
+        titulo:
+          tipo === "designacion_cambiada"
+            ? "Designación actualizada"
+            : "Nueva designación",
+        mensaje: textoNotificacion(fila, partido, tipo),
+        idCampeonato: fila.id_campeonato,
+        codigoPartido: fila.codigo_partido,
+      });
+    } catch (error) {
+      console.error("Error al crear la notificación in-app:", error.message);
+    }
+
+    if (!fila.des_email) return;
     await sendDesignacionEmail({
       to: fila.des_email,
       nombre: fila.des_nombre,
@@ -287,7 +327,7 @@ export class DesignacionController {
       if (updated.id_arbitro_des !== actual.id_arbitro_des) {
         await liberarFranja(actual);
         await bloquearFranja(updated);
-        notificarDesignacion(updated);
+        notificarDesignacion(updated, "designacion_cambiada");
       }
 
       return res.json(updated);

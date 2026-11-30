@@ -50,7 +50,8 @@ export class ActuacionController {
         idCampeonato,
       });
 
-      res.status(200).json({ data: actuaciones });
+      // Mismo contrato que los demás GET: un array plano.
+      res.json(actuaciones);
     } catch (error) {
       console.error("Error al listar actuaciones:", error);
       res.status(500).json({ message: "Error interno del servidor" });

@@ -24,11 +24,13 @@ const BASE_SELECT = `
   ,   p.equipo_1
   ,   p.equipo_2
   ,   p.Estado                                    AS estado
+  ,   c.Nomcamp                                   AS campeonato
   FROM partidos_arbitros pa
   JOIN arbitros_funciones af ON af.id = pa.id_funcion
   JOIN bdsiscamp.v_partidos p
     ON p.IdCamp = pa.id_campeonato
    AND p.Codigo = pa.codigo_partido
+  LEFT JOIN bdsiscamp.campeonatos c ON c.IdCamp = pa.id_campeonato
   WHERE p.Estado = 'Jugado'
     AND (
       pa.id_arbitro_act = ?

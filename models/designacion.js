@@ -187,7 +187,7 @@ export class DesignacionModel {
       ,   Categoria                                AS categoria
       ,   Rama                                     AS rama
       ,   Estado                                   AS estado
-       FROM v_partidos
+       FROM bdsiscamp.v_partidos
        WHERE ${where}`,
       pares.flat(),
     );

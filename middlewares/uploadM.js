@@ -1,4 +1,5 @@
 import multer from "multer";
+import sharp from "sharp";
 
 /**
  * File-upload middleware for employee annexes.
@@ -21,6 +22,50 @@ export const ALLOWED_FOTO_MIMES = [
 ];
 export const MAX_FOTO_SIZE = 1 * 1024 * 1024; // 1 MB in bytes
 
+// Lado máximo de la foto almacenada y calidad de re-codificación: el cliente
+// declara `image/jpeg` (pitar-app/src/utils/photoUrl.js), así que el contenido
+// guardado se alinea con ese tipo.
+export const FOTO_LADO_MAXIMO = 512;
+export const FOTO_JPEG_CALIDAD = 82;
+
+/**
+ * Redimensiona la foto a un máximo de 512x512 conservando la proporción y la
+ * re-codifica a JPEG antes de guardarla.
+ *
+ * Contrato never-throw: si el procesamiento falla (buffer corrupto, formato
+ * inesperado, memoria) se devuelve el buffer original y el error queda en
+ * consola. Un fallo de la imagen nunca rompe el guardado del expediente.
+ *
+ * @param {Buffer} buffer
+ * @returns {Promise<Buffer>}
+ */
+export const redimensionarFoto = async (buffer) => {
+  try {
+    const redimensionada = await sharp(buffer)
+      .resize({
+        width: FOTO_LADO_MAXIMO,
+        height: FOTO_LADO_MAXIMO,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .jpeg({ quality: FOTO_JPEG_CALIDAD })
+      .toBuffer();
+
+    // Re-codificar un PNG chico puede pesar MÁS que el original: en ese caso se
+    // conserva el original, siempre que ya esté dentro de los límites.
+    if (redimensionada.length <= buffer.length) return redimensionada;
+
+    const { width = 0, height = 0 } = await sharp(buffer).metadata();
+    if (width <= FOTO_LADO_MAXIMO && height <= FOTO_LADO_MAXIMO) return buffer;
+    return redimensionada;
+  } catch (error) {
+    console.error(
+      "No se pudo redimensionar la foto; se guarda el original:",
+      error.message,
+    );
+    return buffer;
+  }
+};
 
 const storage = multer.memoryStorage();
 

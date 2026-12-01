@@ -1,5 +1,6 @@
 import { EmpleadoModel, TIPOS_ANEXO } from "../models/empleado.js";
 import { UbicacionModel } from "../models/ubicacion.js";
+import { redimensionarFoto } from "../middlewares/uploadM.js";
 
 /**
  * Valida un id de catálogo que llega como campo del formulario (multipart
@@ -155,7 +156,7 @@ export class EmpleadoController {
       // `foto` when the client actually changed it; otherwise leave it out so
       // the stored BLOB is preserved.
       if (req.file) {
-        updateData.foto = req.file.buffer;
+        updateData.foto = await redimensionarFoto(req.file.buffer);
       } else if (removeFoto) {
         updateData.foto = null;
       } else {

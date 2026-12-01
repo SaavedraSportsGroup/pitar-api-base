@@ -11,6 +11,8 @@ const ESTADOS_PAGO = ["REPORTADO", "PAGADO"];
 // same way. An empty value means "sin filtro".
 const fechaValida = (valor) => {
   if (valor == null || valor === "") return null;
+  // A repeated query parameter arrives as an array; it is not a date.
+  if (typeof valor !== "string") return undefined;
   if (!FECHA_RE.test(valor)) return undefined;
   const d = new Date(`${valor}T00:00:00`);
   if (Number.isNaN(d.getTime())) return undefined;
@@ -21,26 +23,27 @@ const fechaValida = (valor) => {
 };
 
 const enteroPositivo = (raw) => {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 ? n : null;
 };
 
-// A DECIMAL(12,2) keeps two decimals, so more precision is rejected instead of
-// being silently rounded (S8). Strings are accepted only when they carry a plain
+// Payments are whole pesos: the value is an integer between 0 and the largest
+// integer a DECIMAL(12,2) can hold. Decimals are rejected instead of being
+// silently rounded (S8). Strings are accepted only when they carry a plain
 // value: "abc", "" and " " are not numbers.
-const dosDecimales = (n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
+const VALOR_MAXIMO = 9999999999;
+
+const esValorValido = (n) =>
+  Number.isInteger(n) && n >= 0 && n <= VALOR_MAXIMO;
 
 const valorTarifa = (raw) => {
-  if (typeof raw === "number") {
-    if (!Number.isFinite(raw) || raw < 0) return null;
-    return dosDecimales(raw) ? raw : null;
-  }
+  if (typeof raw === "number") return esValorValido(raw) ? raw : null;
   if (typeof raw !== "string") return null;
   const texto = raw.trim();
   if (texto === "") return null;
   const n = Number(texto);
-  if (!Number.isFinite(n) || n < 0) return null;
-  return dosDecimales(n) ? n : null;
+  return esValorValido(n) ? n : null;
 };
 
 // Optional filters shared by S9 and S10. Returns `{ error }` with the message to
@@ -137,7 +140,7 @@ export class PagoController {
       if (valor == null) {
         return res.status(400).json({
           message:
-            "El valor debe ser un número mayor o igual a 0 con hasta dos decimales.",
+            "El valor debe ser un número entero mayor o igual a 0.",
         });
       }
 

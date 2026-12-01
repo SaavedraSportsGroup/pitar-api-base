@@ -334,10 +334,10 @@ describe("PUT /api/pagos/tarifas", () => {
     expect(pagos.guardarTarifa).not.toHaveBeenCalled();
   });
 
-  it("responde 400 con un valor que no es un número de hasta dos decimales", async () => {
+  it("responde 400 con un valor que no es un entero", async () => {
     const token = entrar(ADM);
 
-    for (const valor of [-1, -0.5, 12.345, "12.345", "abc", "", null, "  "]) {
+    for (const valor of [-1, -0.5, 12.345, 45000.5, "45000.5", "abc", "", null, "  ", 1e13]) {
       const res = await request(app)
         .put("/api/pagos/tarifas")
         .set("Authorization", `Bearer ${token}`)
@@ -345,11 +345,25 @@ describe("PUT /api/pagos/tarifas", () => {
 
       expect(res.status).toBe(400);
       expect(res.body).toEqual({
-        message:
-          "El valor debe ser un número mayor o igual a 0 con hasta dos decimales.",
+        message: "El valor debe ser un número entero mayor o igual a 0.",
       });
     }
     expect(pagos.guardarTarifa).not.toHaveBeenCalled();
+  });
+
+  it("acepta un valor entero enviado como texto", async () => {
+    const token = entrar(ADM);
+    pagos.guardarTarifa.mockResolvedValue(tarifa({ idCampeonato: 0, valor: 45000 }));
+
+    const res = await request(app)
+      .put("/api/pagos/tarifas")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ idFuncion: 1, valor: "45000" });
+
+    expect(res.status).toBe(201);
+    expect(pagos.guardarTarifa).toHaveBeenCalledWith(
+      expect.objectContaining({ valor: 45000 }),
+    );
   });
 });
 
@@ -429,6 +443,24 @@ describe("GET /api/pagos/pendientes", () => {
       expect(res.body).toEqual({
         message: "Las fechas deben tener formato YYYY-MM-DD",
       });
+    }
+    expect(pagos.listarPendientes).not.toHaveBeenCalled();
+  });
+
+  it("responde 400 cuando un filtro llega repetido y por lo tanto es un array", async () => {
+    const token = entrar(CNT);
+
+    // Express hands a repeated query parameter as an array: coercing it would turn
+    // a malformed request into a 500 instead of the documented 400.
+    for (const path of [
+      "/api/pagos/pendientes?desde=2026-11-01&desde=2026-11-02",
+      "/api/pagos/pendientes?idEmpleado=10&idEmpleado=11",
+    ]) {
+      const res = await request(app)
+        .get(path)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
     }
     expect(pagos.listarPendientes).not.toHaveBeenCalled();
   });

@@ -6,9 +6,11 @@ const CAMPOS_BASE = [
   "genero",
   "telefono",
   "direccion",
-  "ciudad",
-  "departamento",
+  // `ciudad` y `departamento` son legado: manda el municipio (id_municipio) y no
+  // se aceptan para escritura, así ningún cliente viejo vuelve a llenar el texto.
+  // `pais` sí se acepta porque el controlador lo fija en "Colombia".
   "pais",
+  "id_municipio",
   "profesion",
   "talla_camiseta",
   "talla_pantalon",
@@ -27,6 +29,7 @@ const CAMPOS_EMPLEADO_SALUD = [
 
 const CAMPOS_EMPLEADO_FINANCIERO = [
   "entidad_financiera",
+  "id_banco",
   "tipo_cuenta",
   "numero_cuenta",
 ];
@@ -44,8 +47,18 @@ export class EmpleadoModel {
   }
 
   static async getById(id) {
+    // La vista no proyecta los ids de los catálogos nuevos; se traen de las
+    // tablas para que el formulario pueda preseleccionar municipio y banco.
+    // El banco va como subconsulta agregada para no duplicar la fila si el
+    // empleado tuviera más de una fila financiera.
     const [rows] = await db.pitar.query(
-      "SELECT * FROM v_empleados WHERE id_empleado = ?",
+      `SELECT v.*, emp.id_municipio,
+              (SELECT MAX(fin.id_banco)
+                 FROM empleados_financiero fin
+                WHERE fin.id_empleado = emp.id) AS id_banco
+         FROM v_empleados v
+         JOIN empleados emp ON emp.id = v.id_empleado
+        WHERE v.id_empleado = ?`,
       [id],
     );
     return rows[0];
@@ -79,11 +92,22 @@ export class EmpleadoModel {
     // Filtrar solo los campos que no son null o undefined
     const fieldsToUpdate = Object.fromEntries(
       Object.entries(updateData)
-        .filter(([key]) => CAMPOS_BASE.includes(key) && key !== "foto")
+        .filter(
+          ([key]) =>
+            CAMPOS_BASE.includes(key) &&
+            key !== "foto" &&
+            key !== "id_municipio",
+        )
         .filter(
           ([_, value]) => value !== null && value !== undefined && value !== "",
         ),
     );
+
+    // `id_municipio` es un id de catálogo: `null` es un valor (limpiar el
+    // municipio), no un campo vacío. Se incluye solo si el cliente lo envió.
+    if (updateData.id_municipio !== undefined) {
+      fieldsToUpdate.id_municipio = updateData.id_municipio;
+    }
 
     // `foto` is handled separately: include it ONLY when the caller explicitly
     // provided a value (a new Buffer to replace it, or null to clear it). When
@@ -154,11 +178,20 @@ export class EmpleadoModel {
     // Filtrar solo los campos que no son null o undefined
     const fieldsToUpdate = Object.fromEntries(
       Object.entries(updateData)
-        .filter(([key]) => CAMPOS_EMPLEADO_FINANCIERO.includes(key))
+        .filter(
+          ([key]) =>
+            CAMPOS_EMPLEADO_FINANCIERO.includes(key) && key !== "id_banco",
+        )
         .filter(
           ([_, value]) => value !== null && value !== undefined && value !== "",
         ),
     );
+
+    // `id_banco` es un id de catálogo: `null` limpia el banco (ver
+    // `id_municipio` en updateEmpleado).
+    if (updateData.id_banco !== undefined) {
+      fieldsToUpdate.id_banco = updateData.id_banco;
+    }
 
     if (Object.keys(fieldsToUpdate).length === 0) {
       return { message: "No hay campos para actualizar", rows: [] };

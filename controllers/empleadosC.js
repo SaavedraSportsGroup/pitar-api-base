@@ -1,4 +1,40 @@
 import { EmpleadoModel, TIPOS_ANEXO } from "../models/empleado.js";
+import { UbicacionModel } from "../models/ubicacion.js";
+
+/**
+ * Valida un id de catálogo que llega como campo del formulario (multipart
+ * siempre manda texto) o como JSON. Devuelve el entero listo para la base,
+ * `null` cuando el cliente pide limpiar el campo y `undefined` cuando la
+ * petición no lo envió (no se toca la columna).
+ *
+ * @param {unknown} valor
+ * @param {string} etiqueta nombre del catálogo para el mensaje en español
+ * @param {(id: number) => Promise<boolean>} existe
+ * @returns {Promise<{ ok: true, valor?: number | null } | { ok: false, message: string }>}
+ */
+const resolverIdCatalogo = async (valor, etiqueta, existe) => {
+  if (valor === undefined) return { ok: true, valor: undefined };
+  if (valor === null || valor === "") return { ok: true, valor: null };
+
+  const texto = typeof valor === "string" ? valor.trim() : valor;
+  const esEnteroPositivo =
+    (typeof texto === "number" && Number.isInteger(texto) && texto > 0) ||
+    (typeof texto === "string" && /^\d+$/.test(texto) && Number(texto) > 0);
+
+  if (!esEnteroPositivo) {
+    return {
+      ok: false,
+      message: `El ${etiqueta} debe ser un número entero positivo`,
+    };
+  }
+
+  const id = Number(texto);
+  if (!(await existe(id))) {
+    return { ok: false, message: `El ${etiqueta} seleccionado no existe` };
+  }
+
+  return { ok: true, valor: id };
+};
 
 /**
  * Build a safe filename for the Content-Disposition header.
@@ -100,6 +136,21 @@ export class EmpleadoController {
       const removeFoto = updateData.eliminar_foto === "1";
       delete updateData.eliminar_foto;
 
+      // S4: el departamento se deriva del municipio; el id se valida contra el
+      // catálogo antes de tocar la base.
+      const municipio = await resolverIdCatalogo(
+        updateData.id_municipio,
+        "municipio",
+        UbicacionModel.existeMunicipio,
+      );
+      if (!municipio.ok)
+        return res.status(400).json({ message: municipio.message });
+      if (municipio.valor === undefined) delete updateData.id_municipio;
+      else updateData.id_municipio = municipio.valor;
+
+      // S1: el país es un dato fijo de la ficha, no un campo libre del cliente.
+      updateData.pais = "Colombia";
+
       // The photo travels as a multipart file (multer -> req.file). Only touch
       // `foto` when the client actually changed it; otherwise leave it out so
       // the stored BLOB is preserved.
@@ -157,6 +208,16 @@ export class EmpleadoController {
     try {
       const { id } = req.params;
       const updateData = { ...req.body };
+
+      // S5: el banco es un id del catálogo; se valida antes de tocar la base.
+      const banco = await resolverIdCatalogo(
+        updateData.id_banco,
+        "banco",
+        UbicacionModel.existeBanco,
+      );
+      if (!banco.ok) return res.status(400).json({ message: banco.message });
+      if (banco.valor === undefined) delete updateData.id_banco;
+      else updateData.id_banco = banco.valor;
 
       const updatedEmpleadoFinanciero =
         await EmpleadoModel.updateEmpleadoFinanciero(id, updateData);

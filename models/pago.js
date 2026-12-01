@@ -1,0 +1,371 @@
+import { db } from "../config/db.js";
+
+// DECIMAL(12,2) arrives from mysql2 as a string ("45000.00"). The Fase 8
+// contract publishes real numbers (S8-S10), so every money column is converted
+// once, here, before it leaves the model.
+const numero = (valor) => (valor == null ? null : Number(valor));
+
+// Typed business failure. Each one is an expected outcome that the controller
+// maps to a status and an exact Spanish message (S11); anything not raised as a
+// PagoError keeps its raw form and ends up as a 500.
+export class PagoError extends Error {
+  constructor(code, detalles = {}) {
+    super(code);
+    this.name = "PagoError";
+    this.code = code;
+    Object.assign(this, detalles);
+  }
+}
+
+// The payload keys are camelCase because the pagos contract fixes them (S8, S9,
+// S10); aliasing in SQL keeps a single source of truth for the names.
+const TARIFA_SELECT = `
+  SELECT
+      t.id_campeonato   AS idCampeonato
+  ,   t.id_funcion      AS idFuncion
+  ,   af.codigo         AS funcionCodigo
+  ,   af.nombre         AS funcionNombre
+  ,   t.valor           AS valor
+  FROM tarifas_pago t
+  JOIN arbitros_funciones af ON af.id = t.id_funcion
+`;
+
+// S8 (amended): the tariff tab needs the whole function catalogue, not only the
+// functions that already own a row, so a campeonato can receive its first tariff
+// for a function that still has none.
+const FUNCION_SELECT = `
+  SELECT
+      af.id       AS idFuncion
+  ,   af.codigo   AS funcionCodigo
+  ,   af.nombre   AS funcionNombre
+  ,   af.orden    AS orden
+  FROM arbitros_funciones af
+`;
+
+// S9: an actuación that has not been reported yet. Same derivation as Fase 7
+// (models/actuacion.js): only what SISCAMP marked as played and only who
+// actually acted (`id_arbitro_act`); the designated-without-actuante row is not
+// payable. A row that already has a payment leaves the pending list.
+// The value resolves campeonato first and default (`id_campeonato = 0`) second,
+// and `origenTarifa` states which of the two answered (S2).
+const PENDIENTE_SELECT = `
+  SELECT
+      pa.id                                     AS idPartidosArbitro
+  ,   pa.id_arbitro_act                         AS idEmpleado
+  ,   CONCAT(e.nombres, ' ', e.apellidos)       AS empleadoNombre
+  ,   pa.id_campeonato                          AS idCampeonato
+  ,   c.Nomcamp                                 AS campeonato
+  ,   pa.codigo_partido                         AS codigoPartido
+  ,   DATE_FORMAT(p.Fecha, '%Y-%m-%d')          AS fecha
+  ,   TIME_FORMAT(p.Hora, '%H:%i')              AS hora
+  ,   pa.id_funcion                             AS idFuncion
+  ,   af.codigo                                 AS funcionCodigo
+  ,   af.nombre                                 AS funcionNombre
+  ,   COALESCE(tc.valor, tg.valor)              AS valor
+  ,   CASE
+        WHEN tc.valor IS NOT NULL THEN 'CAMPEONATO'
+        WHEN tg.valor IS NOT NULL THEN 'DEFECTO'
+        ELSE NULL
+      END                                       AS origenTarifa
+  FROM partidos_arbitros pa
+  JOIN arbitros_funciones af ON af.id = pa.id_funcion
+  JOIN bdsiscamp.v_partidos p
+    ON p.IdCamp = pa.id_campeonato
+   AND p.Codigo = pa.codigo_partido
+  LEFT JOIN bdsiscamp.campeonatos c ON c.IdCamp = pa.id_campeonato
+  JOIN empleados e ON e.id = pa.id_arbitro_act
+  LEFT JOIN pagos pg ON pg.id_partidos_arbitro = pa.id
+  LEFT JOIN tarifas_pago tc
+    ON tc.id_campeonato = pa.id_campeonato
+   AND tc.id_funcion = pa.id_funcion
+  LEFT JOIN tarifas_pago tg
+    ON tg.id_campeonato = 0
+   AND tg.id_funcion = pa.id_funcion
+  WHERE p.Estado = 'Jugado'
+    AND pa.id_arbitro_act IS NOT NULL
+    AND pg.id IS NULL
+`;
+
+// S10: a persisted payment, read from its own snapshots (S7). Nothing here
+// depends on `partidos_arbitros` or on the match still existing in SISCAMP, so a
+// payment survives the deletion of its designation (id_partidos_arbitro → NULL).
+// The joins below only look up display labels from ids the snapshot froze
+// (employee, function, campeonato); all three are LEFT JOINs, so a missing label
+// never drops a financial row.
+const PAGO_SELECT = `
+  SELECT
+      pg.id                            AS idPago
+  ,   pg.id_partidos_arbitro           AS idPartidosArbitro
+  ,   pg.id_empleado                   AS idEmpleado
+  ,   CONCAT(e.nombres, ' ', e.apellidos) AS empleadoNombre
+  ,   pg.id_campeonato                 AS idCampeonato
+  ,   c.Nomcamp                        AS campeonato
+  ,   pg.codigo_partido                AS codigoPartido
+  ,   DATE_FORMAT(pg.fecha_partido, '%Y-%m-%d')            AS fecha
+  ,   pg.id_funcion                    AS idFuncion
+  ,   pg.funcion_codigo                AS funcionCodigo
+  ,   af.nombre                        AS funcionNombre
+  ,   pg.valor                         AS valor
+  ,   pg.estado                        AS estado
+  ,   DATE_FORMAT(pg.fecha_reporte, '%Y-%m-%d %H:%i:%s')   AS fechaReporte
+  ,   DATE_FORMAT(pg.fecha_pago, '%Y-%m-%d %H:%i:%s')      AS fechaPago
+  FROM pagos pg
+  LEFT JOIN empleados e ON e.id = pg.id_empleado
+  LEFT JOIN arbitros_funciones af ON af.id = pg.id_funcion
+  LEFT JOIN bdsiscamp.campeonatos c ON c.IdCamp = pg.id_campeonato
+`;
+
+// Everything the report transition needs to decide, in one round trip: the
+// actuación itself, the match state and the payment that may already exist.
+const ACTUACION_SELECT = `
+  SELECT
+      pa.id                                   AS idPartidosArbitro
+  ,   pa.id_arbitro_act                       AS idEmpleado
+  ,   pa.id_campeonato                        AS idCampeonato
+  ,   pa.codigo_partido                       AS codigoPartido
+  ,   pa.id_funcion                           AS idFuncion
+  ,   af.codigo                               AS funcionCodigo
+  ,   DATE_FORMAT(p.Fecha, '%Y-%m-%d')        AS fechaPartido
+  ,   p.Estado                                AS estadoPartido
+  ,   pg.estado                               AS pagoEstado
+  FROM partidos_arbitros pa
+  JOIN arbitros_funciones af ON af.id = pa.id_funcion
+  LEFT JOIN bdsiscamp.v_partidos p
+    ON p.IdCamp = pa.id_campeonato
+   AND p.Codigo = pa.codigo_partido
+  LEFT JOIN pagos pg ON pg.id_partidos_arbitro = pa.id
+  WHERE pa.id = ?
+`;
+
+const mapTarifa = (row) => (row ? { ...row, valor: numero(row.valor) } : row);
+
+// `PENDIENTE` is derived, never stored (S3): it is an actuación without a row.
+const mapPendiente = (row) => ({
+  ...row,
+  valor: numero(row.valor),
+  estado: "PENDIENTE",
+});
+
+// A payment snapshot carries no match time and no tariff origin: the value is
+// frozen at report time, so both fields stay null instead of being re-derived
+// from today's data (S7). The keys are kept so the S10 shape exposes the same
+// fields as S9.
+const mapPago = (row) => ({
+  ...row,
+  hora: null,
+  origenTarifa: null,
+  valor: numero(row.valor),
+});
+
+export class PagoModel {
+  // S8: the full function catalogue by `orden` plus every existing tariff, the
+  // `id_campeonato = 0` default included, by function code and then campeonato.
+  static async listarTarifas() {
+    const [funciones] = await db.pitar.query(`${FUNCION_SELECT} ORDER BY af.orden`);
+    const [rows] = await db.pitar.query(
+      `${TARIFA_SELECT} ORDER BY af.codigo, t.id_campeonato`,
+    );
+    return { funciones, tarifas: rows.map(mapTarifa) };
+  }
+
+  static async funcionExiste(idFuncion) {
+    const [rows] = await db.pitar.query(
+      "SELECT 1 FROM arbitros_funciones WHERE id = ? LIMIT 1",
+      [idFuncion],
+    );
+    return rows.length > 0;
+  }
+
+  // S8: upsert on the (id_campeonato, id_funcion) unique key. A tariff is
+  // overwritten, never duplicated and never deleted. The row is re-read so the
+  // response always carries what the database actually stores.
+  static async guardarTarifa({ idCampeonato, idFuncion, valor }) {
+    await db.pitar.execute(
+      `INSERT INTO tarifas_pago (id_campeonato, id_funcion, valor)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE valor = VALUES(valor)`,
+      [idCampeonato, idFuncion, valor],
+    );
+    const [rows] = await db.pitar.query(
+      `${TARIFA_SELECT} WHERE t.id_campeonato = ? AND t.id_funcion = ?`,
+      [idCampeonato, idFuncion],
+    );
+    return mapTarifa(rows[0]);
+  }
+
+  // S9: actuaciones acted in a played match that have no payment yet. Optional
+  // filters: match date range, campeonato and employee.
+  static async listarPendientes({ desde, hasta, idCampeonato, idEmpleado } = {}) {
+    const where = [];
+    const params = [];
+
+    if (desde) {
+      where.push("p.Fecha >= ?");
+      params.push(desde);
+    }
+    if (hasta) {
+      where.push("p.Fecha <= ?");
+      params.push(hasta);
+    }
+    if (idCampeonato != null) {
+      where.push("pa.id_campeonato = ?");
+      params.push(idCampeonato);
+    }
+    if (idEmpleado != null) {
+      where.push("pa.id_arbitro_act = ?");
+      params.push(idEmpleado);
+    }
+
+    const filtros = where.length ? ` AND ${where.join(" AND ")}` : "";
+    const [rows] = await db.pitar.query(
+      `${PENDIENTE_SELECT}${filtros}
+       ORDER BY p.Fecha DESC, p.Hora DESC, af.orden`,
+      params,
+    );
+    return rows.map(mapPendiente);
+  }
+
+  // S10: reports and payments, newest payment first. Same optional filters as the
+  // pending list plus the real `estado`.
+  static async listarPagos({ desde, hasta, idCampeonato, idEmpleado, estado } = {}) {
+    const where = [];
+    const params = [];
+
+    if (desde) {
+      where.push("pg.fecha_partido >= ?");
+      params.push(desde);
+    }
+    if (hasta) {
+      where.push("pg.fecha_partido <= ?");
+      params.push(hasta);
+    }
+    if (idCampeonato != null) {
+      where.push("pg.id_campeonato = ?");
+      params.push(idCampeonato);
+    }
+    if (idEmpleado != null) {
+      where.push("pg.id_empleado = ?");
+      params.push(idEmpleado);
+    }
+    if (estado) {
+      where.push("pg.estado = ?");
+      params.push(estado);
+    }
+
+    const filtros = where.length ? ` WHERE ${where.join(" AND ")}` : "";
+    const [rows] = await db.pitar.query(
+      `${PAGO_SELECT}${filtros}
+       ORDER BY pg.fecha_pago DESC, pg.fecha_reporte DESC, pg.id DESC`,
+      params,
+    );
+    return rows.map(mapPago);
+  }
+
+  // S12: one employee's payments (the CRUD scope of the read-only ARB view).
+  static async listarPorEmpleado(idEmpleado) {
+    return this.listarPagos({ idEmpleado });
+  }
+
+  static async getById(idPago) {
+    const [rows] = await db.pitar.query(`${PAGO_SELECT} WHERE pg.id = ?`, [idPago]);
+    return rows.length ? mapPago(rows[0]) : undefined;
+  }
+
+  // S2 resolution order, in one query: the campeonato row first, the
+  // `id_campeonato = 0` default second. `null` means "sin tarifa".
+  static async resolverValor(idCampeonato, idFuncion) {
+    const [rows] = await db.pitar.query(
+      `SELECT valor
+         FROM tarifas_pago
+        WHERE id_funcion = ?
+          AND id_campeonato IN (?, 0)
+        ORDER BY CASE WHEN id_campeonato = 0 THEN 1 ELSE 0 END
+        LIMIT 1`,
+      [idFuncion, idCampeonato],
+    );
+    return numero(rows[0]?.valor ?? null);
+  }
+
+  // S11 report transition: validates the actuación, resolves the tariff and
+  // writes the payment in ONE atomic statement (snapshots + estado REPORTADO).
+  // The upsert on `uq_pago_actuacion` is what settles a concurrent second report:
+  // it never fails on the unique key, and it only rewrites `valor` and
+  // `fecha_reporte` while the stored row is still REPORTADO (S3: the amount stays
+  // correctable until it is paid; a PAGADO row is left untouched). The stored row
+  // is then re-read by `id_partidos_arbitro` — `insertId` is absent on the update
+  // branch — and a row that is already PAGADO raises YA_PAGADO.
+  static async reportar(idPartidosArbitro) {
+    const [rows] = await db.pitar.query(ACTUACION_SELECT, [idPartidosArbitro]);
+    const actuacion = rows[0];
+
+    if (!actuacion) throw new PagoError("ACTUACION_NO_ENCONTRADA");
+    if (actuacion.estadoPartido !== "Jugado" || actuacion.idEmpleado == null) {
+      throw new PagoError("NO_PAGABLE");
+    }
+    if (actuacion.pagoEstado === "PAGADO") throw new PagoError("YA_PAGADO");
+
+    const valor = await this.resolverValor(
+      actuacion.idCampeonato,
+      actuacion.idFuncion,
+    );
+    if (valor == null) {
+      throw new PagoError("SIN_TARIFA", {
+        funcionCodigo: actuacion.funcionCodigo,
+        idCampeonato: actuacion.idCampeonato,
+      });
+    }
+
+    await db.pitar.execute(
+      `INSERT INTO pagos
+         (id_partidos_arbitro, id_empleado, id_campeonato, codigo_partido
+        , id_funcion, funcion_codigo, fecha_partido, valor, estado)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'REPORTADO')
+       ON DUPLICATE KEY UPDATE
+         valor = IF(estado = 'REPORTADO', VALUES(valor), valor)
+       , fecha_reporte = IF(estado = 'REPORTADO', CURRENT_TIMESTAMP, fecha_reporte)`,
+      [
+        actuacion.idPartidosArbitro,
+        actuacion.idEmpleado,
+        actuacion.idCampeonato,
+        actuacion.codigoPartido,
+        actuacion.idFuncion,
+        actuacion.funcionCodigo,
+        actuacion.fechaPartido ?? null,
+        valor,
+      ],
+    );
+
+    const [guardado] = await db.pitar.query(
+      `${PAGO_SELECT} WHERE pg.id_partidos_arbitro = ?`,
+      [idPartidosArbitro],
+    );
+    const pago = guardado.length ? mapPago(guardado[0]) : undefined;
+
+    // The designation was deleted between the write and the re-read, so the
+    // stored row no longer carries this actuación id: nothing truthful to return.
+    if (!pago) throw new PagoError("ACTUACION_NO_ENCONTRADA");
+    if (pago.estado === "PAGADO") throw new PagoError("YA_PAGADO");
+
+    return pago;
+  }
+
+  // S11 payment transition: REPORTADO → PAGADO with its payment date. A payment
+  // already PAGADO is returned untouched (idempotent: `fecha_pago` is the first
+  // and truthful one). There is no row for PENDIENTE, so NO_REPORTADO only
+  // guards an unexpected stored state.
+  static async marcarPagado(idPago) {
+    const pago = await this.getById(idPago);
+    if (!pago) throw new PagoError("PAGO_NO_ENCONTRADO");
+    if (pago.estado === "PAGADO") return pago;
+    if (pago.estado !== "REPORTADO") throw new PagoError("NO_REPORTADO");
+
+    await db.pitar.execute(
+      `UPDATE pagos
+          SET estado = 'PAGADO', fecha_pago = CURRENT_TIMESTAMP
+        WHERE id = ? AND estado = 'REPORTADO'`,
+      [idPago],
+    );
+
+    return this.getById(idPago);
+  }
+}

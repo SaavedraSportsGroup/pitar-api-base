@@ -315,13 +315,14 @@ export class PagoModel {
       });
     }
 
-    await db.pitar.execute(
+    const [result] = await db.pitar.execute(
       `INSERT INTO pagos
          (id_partidos_arbitro, id_empleado, id_campeonato, codigo_partido
         , id_funcion, funcion_codigo, fecha_partido, valor, estado)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'REPORTADO')
        ON DUPLICATE KEY UPDATE
-         valor = IF(estado = 'REPORTADO', VALUES(valor), valor)
+         id = LAST_INSERT_ID(id)
+       , valor = IF(estado = 'REPORTADO', VALUES(valor), valor)
        , fecha_reporte = IF(estado = 'REPORTADO', CURRENT_TIMESTAMP, fecha_reporte)`,
       [
         actuacion.idPartidosArbitro,
@@ -335,14 +336,14 @@ export class PagoModel {
       ],
     );
 
-    const [guardado] = await db.pitar.query(
-      `${PAGO_SELECT} WHERE pg.id_partidos_arbitro = ?`,
-      [idPartidosArbitro],
-    );
+    // Both branches of the upsert expose the stored payment id through
+    // LAST_INSERT_ID(): reading it back by id_partidos_arbitro would fail after
+    // a designation deletion nulled that column mid-request.
+    const [guardado] = await db.pitar.query(`${PAGO_SELECT} WHERE pg.id = ?`, [
+      result.insertId,
+    ]);
     const pago = guardado.length ? mapPago(guardado[0]) : undefined;
 
-    // The designation was deleted between the write and the re-read, so the
-    // stored row no longer carries this actuación id: nothing truthful to return.
     if (!pago) throw new PagoError("ACTUACION_NO_ENCONTRADA");
     if (pago.estado === "PAGADO") throw new PagoError("YA_PAGADO");
 

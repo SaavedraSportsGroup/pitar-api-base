@@ -70,6 +70,63 @@ export class DesignacionModel {
     return rows.length > 0;
   }
 
+  // --- Funciones pendientes de varios partidos (designación rápida) ----------
+
+  // Missing referee functions of each match, computed against the FULL
+  // `arbitros_funciones` catalog (never a hardcoded list in the API): a catalog
+  // function with no `partidos_arbitros` row for the match
+  // (id_campeonato, codigo_partido) is still pending. The matches come from
+  // SISCAMP and the designations from PITAR (separate pools, no JOIN), so the
+  // caller passes the match keys it already read.
+  // Returns a Map keyed "id_campeonato:codigo_partido" →
+  // [{ id_funcion, codigo, nombre }] in catalog order ([] = fully assigned).
+  static async funcionesPendientesPorPartido(partidos) {
+    if (!partidos || partidos.length === 0) return new Map();
+
+    // `codigo_partido` alone is NOT unique, hence the composite pairs.
+    const where = partidos
+      .map(() => "(id_campeonato = ? AND codigo_partido = ?)")
+      .join(" OR ");
+    const params = partidos.flatMap((p) => [p.id_campeonato, p.codigo]);
+
+    const [[catalogo], [asignadas]] = await Promise.all([
+      db.pitar.query(
+        "SELECT id, codigo, nombre FROM arbitros_funciones ORDER BY orden",
+      ),
+      db.pitar.query(
+        `SELECT id_campeonato, codigo_partido, id_funcion
+           FROM partidos_arbitros
+          WHERE ${where}`,
+        params,
+      ),
+    ]);
+
+    const cubiertasPorPartido = new Map();
+    for (const asignada of asignadas) {
+      const clave = `${asignada.id_campeonato}:${asignada.codigo_partido}`;
+      if (!cubiertasPorPartido.has(clave)) cubiertasPorPartido.set(clave, new Set());
+      cubiertasPorPartido.get(clave).add(asignada.id_funcion);
+    }
+
+    const pendientes = new Map();
+    for (const partido of partidos) {
+      const cubiertas = cubiertasPorPartido.get(
+        `${partido.id_campeonato}:${partido.codigo}`,
+      ) ?? new Set();
+      pendientes.set(
+        `${partido.id_campeonato}:${partido.codigo}`,
+        catalogo
+          .filter((funcion) => !cubiertas.has(funcion.id))
+          .map((funcion) => ({
+            id_funcion: funcion.id,
+            codigo: funcion.codigo,
+            nombre: funcion.nombre,
+          })),
+      );
+    }
+    return pendientes;
+  }
+
   // Assignable referees: ACTIVE employees whose user holds the ARB role.
   static async arbitroAsignable(idEmpleado) {
     const [rows] = await db.pitar.query(

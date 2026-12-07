@@ -17,8 +17,9 @@ const BASE_CAMPEONATOS = `
   FROM campeonatos
 `;
 
-const BASE_PARTIDOS = `
-  SELECT
+// Column list shared by every match query, so a new query only has to add its
+// own extra columns (campeonato name, ...) instead of repeating the projection.
+const CAMPOS_PARTIDOS = `
       IdCamp                                  AS id_campeonato
   ,   Codigo                                  AS codigo
   ,   Numero                                  AS numero
@@ -30,6 +31,10 @@ const BASE_PARTIDOS = `
   ,   equipo_1                                AS equipo_1
   ,   equipo_2                                AS equipo_2
   ,   Estado                                  AS estado
+`;
+
+const BASE_PARTIDOS = `
+  SELECT ${CAMPOS_PARTIDOS}
   FROM v_partidos
 `;
 
@@ -51,6 +56,28 @@ export class CampeonatoModel {
     const [rows] = await db.siscamp.query(
       `${BASE_PARTIDOS} WHERE IdCamp = ? AND Estado = 'Programado' ORDER BY Numero ASC`,
       [idCampeonato],
+    );
+    return rows;
+  }
+
+  // Assignable matches of the ACTIVE competitions that START inside the
+  // half-open window [horaInicio, horaFin) of `fecha`: a match starting exactly
+  // at horaFin belongs to the next window. The competition name is joined here
+  // because `campeonatos` lives in the same SISCAMP pool; the pending referee
+  // functions live in PITAR and are resolved by DesignacionModel (the two pools
+  // cannot be joined). Order is decided by the caller.
+  static async partidosEnVentana({ fecha, horaInicio, horaFin }) {
+    const [rows] = await db.siscamp.query(
+      `SELECT
+          ${CAMPOS_PARTIDOS}
+      ,   c.Nomcamp                             AS campeonato
+       FROM v_partidos
+       JOIN campeonatos c ON c.IdCamp = v_partidos.IdCamp AND c.Activo = 'S'
+       WHERE Fecha = ?
+         AND Hora >= ?
+         AND Hora < ?
+         AND Estado = 'Programado'`,
+      [fecha, horaInicio, horaFin],
     );
     return rows;
   }

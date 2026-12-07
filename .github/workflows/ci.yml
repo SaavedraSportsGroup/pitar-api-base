@@ -23,8 +23,14 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # No test suite yet: at least every module must parse before a merge.
+      # Every module must parse before a merge.
       - name: Syntax check
         run: |
           find . -name "*.js" -not -path "./node_modules/*" -print0 \
             | xargs -0 -n1 node --check
+
+      # Suite sin base de datos: los modelos se sustituyen por dobles, así que
+      # corre sin MySQL ni SISCAMP. La verificación contra las bases reales
+      # sigue siendo un E2E manual.
+      - name: Test
+        run: pnpm test

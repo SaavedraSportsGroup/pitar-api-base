@@ -1,8 +1,13 @@
 import { ActuacionModel } from "../models/actuacion.js";
-import { PagoModel } from "../models/pago.js";
+import { CATEGORIAS_TARIFA, PagoModel } from "../models/pago.js";
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ESTADOS_PAGO = ["REPORTADO", "PAGADO"];
+
+// S4: the categories a cancha function can be paid by. The empty level is also
+// admitted because ORGANIZACION functions (DC/CA/PA) carry no category (S1).
+const NIVELES_TARIFA = CATEGORIAS_TARIFA.map((categoria) => categoria.nivel);
+const NIVELES_ADMITIDOS = new Set(["", ...NIVELES_TARIFA]);
 
 // The date is accepted only when it round-trips through `YYYY-MM-DD`: `new Date`
 // happily rolls a non-existent calendar date over (2026-02-30 becomes 2026-03-02,
@@ -144,17 +149,46 @@ export class PagoController {
         });
       }
 
+      // S4: the level travels with the key. An omitted level means the empty one
+      // (the only valid value for an ORGANIZACION function).
+      const nivel = req.body?.nivel ?? "";
+      if (typeof nivel !== "string" || !NIVELES_ADMITIDOS.has(nivel)) {
+        return res.status(400).json({
+          message: `El nivel debe ser uno de: ${NIVELES_TARIFA.join(", ")}.`,
+        });
+      }
+
       // The campeonato lives in SISCAMP (no local table), so only the function
-      // can be checked against the catalogue.
-      if (!(await PagoModel.funcionExiste(idFuncion))) {
+      // can be checked against the catalogue; its ambito decides which level
+      // combinations are valid.
+      const ambito = await PagoModel.funcionAmbito(idFuncion);
+      if (!ambito) {
         return res
           .status(400)
           .json({ message: "Campeonato o función inválidos." });
       }
+      if (ambito === "PARTIDO" && nivel === "") {
+        return res.status(400).json({
+          message: "El nivel es obligatorio para las funciones de cancha.",
+        });
+      }
+      if (ambito === "ORGANIZACION" && nivel !== "") {
+        return res.status(400).json({
+          message:
+            "El nivel debe estar vacío para las funciones de organización.",
+        });
+      }
 
       return res
         .status(201)
-        .json(await PagoModel.guardarTarifa({ idCampeonato, idFuncion, valor }));
+        .json(
+          await PagoModel.guardarTarifa({
+            idCampeonato,
+            idFuncion,
+            nivel,
+            valor,
+          }),
+        );
     } catch (error) {
       return responderError(res, error, "Error al guardar la tarifa de pago.");
     }

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import app from "../app.js";
+import { CATEGORIAS_TARIFA } from "../models/pago.js";
 
 // The models are doubled: what is verified is the HTTP contract of Fase 8
 // (status codes, exact Spanish messages, role scoping and payload shape), not
@@ -10,7 +11,7 @@ const { pagos } = vi.hoisted(() => ({
   pagos: {
     listarTarifas: vi.fn(),
     guardarTarifa: vi.fn(),
-    funcionExiste: vi.fn(),
+    funcionAmbito: vi.fn(),
     listarPendientes: vi.fn(),
     listarPagos: vi.fn(),
     listarPorEmpleado: vi.fn(),
@@ -27,7 +28,13 @@ const { usuarios } = vi.hoisted(() => ({
   usuarios: { getById: vi.fn(), getRoleCodes: vi.fn() },
 }));
 
-vi.mock("../models/pago.js", () => ({ PagoModel: pagos }));
+// Only the model's queries are doubled (PagoModel); the module's own exports are
+// kept, because the category catalogue is the single source the controller
+// validates `nivel` against (S4).
+vi.mock("../models/pago.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  PagoModel: pagos,
+}));
 vi.mock("../models/actuacion.js", () => ({ ActuacionModel: actuaciones }));
 vi.mock("../models/usuario.js", () => ({ UsuarioModel: usuarios }));
 
@@ -56,16 +63,19 @@ const tarifa = (overrides = {}) => ({
   idFuncion: 1,
   funcionCodigo: "R1",
   funcionNombre: "Primer árbitro",
+  nivel: "N-A",
   valor: 45000,
   ...overrides,
 });
 
-// S8 (amended): the tariff tab also receives the whole function catalogue.
+// S8 (amended): the tariff tab also receives the whole function catalogue, and
+// S4 adds the ambito that decides which levels each function admits.
 const funcion = (overrides = {}) => ({
   idFuncion: 1,
   funcionCodigo: "R1",
   funcionNombre: "Primer árbitro",
   orden: 1,
+  ambito: "PARTIDO",
   ...overrides,
 });
 
@@ -81,6 +91,7 @@ const pendiente = (overrides = {}) => ({
   idFuncion: 1,
   funcionCodigo: "R1",
   funcionNombre: "Primer árbitro",
+  nivel: "N-A",
   valor: 45000,
   estado: "PENDIENTE",
   origenTarifa: "CAMPEONATO",
@@ -101,8 +112,12 @@ const pago = (overrides = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  pagos.listarTarifas.mockResolvedValue({ funciones: [], tarifas: [] });
-  pagos.funcionExiste.mockResolvedValue(true);
+  pagos.listarTarifas.mockResolvedValue({
+    funciones: [],
+    tarifas: [],
+    categorias: CATEGORIAS_TARIFA,
+  });
+  pagos.funcionAmbito.mockResolvedValue("PARTIDO");
   pagos.listarPendientes.mockResolvedValue([]);
   pagos.listarPagos.mockResolvedValue([]);
   pagos.listarPorEmpleado.mockResolvedValue([]);
@@ -233,6 +248,7 @@ describe("GET /api/pagos/tarifas", () => {
     pagos.listarTarifas.mockResolvedValue({
       funciones,
       tarifas: [tarifa({ idCampeonato: 0 }), tarifa({ idCampeonato: 26, valor: 60000 })],
+      categorias: CATEGORIAS_TARIFA,
     });
     const token = entrar(ADM);
 
@@ -251,7 +267,11 @@ describe("GET /api/pagos/tarifas", () => {
 
   it("devuelve el catálogo completo aunque todavía no haya ninguna tarifa", async () => {
     const funciones = [funcion(), funcion({ idFuncion: 4, funcionCodigo: "L1", orden: 4 })];
-    pagos.listarTarifas.mockResolvedValue({ funciones, tarifas: [] });
+    pagos.listarTarifas.mockResolvedValue({
+      funciones,
+      tarifas: [],
+      categorias: CATEGORIAS_TARIFA,
+    });
     const token = entrar(CNT);
 
     const res = await request(app)
@@ -259,8 +279,58 @@ describe("GET /api/pagos/tarifas", () => {
       .set("Authorization", `Bearer ${token}`);
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ funciones, tarifas: [] });
+    expect(res.body).toEqual({
+      funciones,
+      tarifas: [],
+      categorias: CATEGORIAS_TARIFA,
+    });
     expect(res.body.funciones).toHaveLength(2);
+  });
+
+  // S4: the screen receives the level of every tariff, the ambito of every
+  // function and the six categories with their label, so it hard-codes neither.
+  it("agrega el nivel a cada tarifa, el ámbito a cada función y las seis categorías", async () => {
+    const funciones = [
+      funcion(),
+      funcion({
+        idFuncion: 10,
+        funcionCodigo: "DC",
+        funcionNombre: "Director de campeonato",
+        orden: 10,
+        ambito: "ORGANIZACION",
+      }),
+    ];
+    pagos.listarTarifas.mockResolvedValue({
+      funciones,
+      tarifas: [
+        tarifa({ nivel: "N-A" }),
+        tarifa({
+          idFuncion: 10,
+          funcionCodigo: "DC",
+          funcionNombre: "Director de campeonato",
+          nivel: "",
+          valor: 80000,
+        }),
+      ],
+      categorias: CATEGORIAS_TARIFA,
+    });
+    const token = entrar(CNT);
+
+    const res = await request(app)
+      .get("/api/pagos/tarifas")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.tarifas.map((t) => t.nivel)).toEqual(["N-A", ""]);
+    expect(res.body.funciones.map((f) => f.ambito)).toEqual(["PARTIDO", "ORGANIZACION"]);
+    expect(res.body.categorias).toEqual([
+      { nivel: "N-A", nombre: "Nacional A" },
+      { nivel: "N-B", nombre: "Nacional B" },
+      { nivel: "N-C", nombre: "Nacional C" },
+      { nivel: "D", nombre: "Departamental" },
+      { nivel: "I", nombre: "Internacional" },
+      { nivel: "L", nombre: "Local" },
+    ]);
   });
 });
 
@@ -272,13 +342,14 @@ describe("PUT /api/pagos/tarifas", () => {
     const res = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idFuncion: 1, valor: 45000 });
+      .send({ idFuncion: 1, nivel: "N-A", valor: 45000 });
 
     expect(res.status).toBe(201);
     expect(res.body).toEqual(tarifa({ idCampeonato: 0, valor: 45000 }));
     expect(pagos.guardarTarifa).toHaveBeenCalledWith({
       idCampeonato: 0,
       idFuncion: 1,
+      nivel: "N-A",
       valor: 45000,
     });
   });
@@ -290,14 +361,101 @@ describe("PUT /api/pagos/tarifas", () => {
     const res = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idCampeonato: 26, idFuncion: 1, valor: 60000 });
+      .send({ idCampeonato: 26, idFuncion: 1, nivel: "N-A", valor: 60000 });
 
     expect(res.status).toBe(201);
     expect(pagos.guardarTarifa).toHaveBeenCalledWith({
       idCampeonato: 26,
       idFuncion: 1,
+      nivel: "N-A",
       valor: 60000,
     });
+  });
+
+  // S1: an ORGANIZACION function has no category, so it is stored with "".
+  it("guarda la tarifa de una función de organización sin nivel", async () => {
+    pagos.funcionAmbito.mockResolvedValue("ORGANIZACION");
+    pagos.guardarTarifa.mockResolvedValue(
+      tarifa({
+        idFuncion: 10,
+        funcionCodigo: "DC",
+        funcionNombre: "Director de campeonato",
+        nivel: "",
+        valor: 80000,
+      }),
+    );
+    const token = entrar(CNT);
+
+    const res = await request(app)
+      .put("/api/pagos/tarifas")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ idFuncion: 10, valor: 80000 });
+
+    expect(res.status).toBe(201);
+    expect(pagos.guardarTarifa).toHaveBeenCalledWith({
+      idCampeonato: 0,
+      idFuncion: 10,
+      nivel: "",
+      valor: 80000,
+    });
+  });
+
+  // S4: a level outside the catalogue is rejected before touching the function.
+  it("responde 400 con un nivel que no está en el catálogo", async () => {
+    const token = entrar(ADM);
+
+    for (const nivel of ["N-D", "ASP", "D1", "n-a", " N-A", 5, true]) {
+      const res = await request(app)
+        .put("/api/pagos/tarifas")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ idFuncion: 1, nivel, valor: 45000 });
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({
+        message: "El nivel debe ser uno de: N-A, N-B, N-C, D, I, L.",
+      });
+    }
+    expect(pagos.funcionAmbito).not.toHaveBeenCalled();
+    expect(pagos.guardarTarifa).not.toHaveBeenCalled();
+  });
+
+  // S4: a cancha function can only be paid by one of the six categories.
+  it("responde 400 cuando una función de cancha llega sin nivel", async () => {
+    const token = entrar(ADM);
+
+    for (const body of [
+      { idFuncion: 1, valor: 45000 },
+      { idFuncion: 1, nivel: "", valor: 45000 },
+      { idFuncion: 1, nivel: null, valor: 45000 },
+    ]) {
+      const res = await request(app)
+        .put("/api/pagos/tarifas")
+        .set("Authorization", `Bearer ${token}`)
+        .send(body);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({
+        message: "El nivel es obligatorio para las funciones de cancha.",
+      });
+    }
+    expect(pagos.guardarTarifa).not.toHaveBeenCalled();
+  });
+
+  // S4: an ORGANIZACION function is paid by campeonato alone, never by category.
+  it("responde 400 cuando una función de organización llega con nivel", async () => {
+    pagos.funcionAmbito.mockResolvedValue("ORGANIZACION");
+    const token = entrar(ADM);
+
+    const res = await request(app)
+      .put("/api/pagos/tarifas")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ idFuncion: 10, nivel: "N-A", valor: 45000 });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      message: "El nivel debe estar vacío para las funciones de organización.",
+    });
+    expect(pagos.guardarTarifa).not.toHaveBeenCalled();
   });
 
   it("responde 400 con campeonato o función inválidos", async () => {
@@ -323,7 +481,7 @@ describe("PUT /api/pagos/tarifas", () => {
     }
 
     // A function that does not exist in arbitros_funciones is invalid too.
-    pagos.funcionExiste.mockResolvedValue(false);
+    pagos.funcionAmbito.mockResolvedValue(null);
     const inexistente = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
@@ -358,11 +516,11 @@ describe("PUT /api/pagos/tarifas", () => {
     const res = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idFuncion: 1, valor: "45000" });
+      .send({ idFuncion: 1, nivel: "N-A", valor: "45000" });
 
     expect(res.status).toBe(201);
     expect(pagos.guardarTarifa).toHaveBeenCalledWith(
-      expect.objectContaining({ valor: 45000 }),
+      expect.objectContaining({ valor: 45000, nivel: "N-A" }),
     );
   });
 });

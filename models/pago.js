@@ -25,6 +25,7 @@ const TARIFA_SELECT = `
   ,   t.id_funcion      AS idFuncion
   ,   af.codigo         AS funcionCodigo
   ,   af.nombre         AS funcionNombre
+  ,   t.nivel           AS nivel
   ,   t.valor           AS valor
   FROM tarifas_pago t
   JOIN arbitros_funciones af ON af.id = t.id_funcion
@@ -32,14 +33,44 @@ const TARIFA_SELECT = `
 
 // S8 (amended): the tariff tab needs the whole function catalogue, not only the
 // functions that already own a row, so a campeonato can receive its first tariff
-// for a function that still has none.
+// for a function that still has none. `ambito` decides whether the function is
+// paid by referee category (`PARTIDO`) or by campeonato alone (`ORGANIZACION`).
 const FUNCION_SELECT = `
   SELECT
       af.id       AS idFuncion
   ,   af.codigo   AS funcionCodigo
   ,   af.nombre   AS funcionNombre
   ,   af.orden    AS orden
+  ,   af.ambito   AS ambito
   FROM arbitros_funciones af
+`;
+
+// S4: the six categories a cancha tariff is keyed by, with the label the screen
+// shows. This constant is the single source for the API payload and the UI, so
+// neither has to hard-code the list.
+export const CATEGORIAS_TARIFA = [
+  { nivel: "N-A", nombre: "Nacional A" },
+  { nivel: "N-B", nombre: "Nacional B" },
+  { nivel: "N-C", nombre: "Nacional C" },
+  { nivel: "D", nombre: "Departamental" },
+  { nivel: "I", nombre: "Internacional" },
+  { nivel: "L", nombre: "Local" },
+];
+
+// S2: the tariff key of a cancha function, derived from the level of the
+// employee who acted (`arbitros_nivel.categoria` + `rango`). This expression is
+// the single source used by the pending list, both tariff joins and the report;
+// the CASE is never duplicated. An ORGANIZACION function is always the empty
+// level (S1), and a missing row or a NULL category falls back to it too (L4).
+const NIVEL_SQL = `
+    CASE
+      WHEN af.ambito <> 'PARTIDO' THEN ''
+      WHEN an.categoria = 'N' AND an.rango IN ('A', 'B', 'C') THEN CONCAT('N-', an.rango)
+      WHEN an.categoria = 'D' THEN 'D'
+      WHEN an.categoria = 'I' THEN 'I'
+      WHEN an.categoria = 'L' THEN 'L'
+      ELSE ''
+    END
 `;
 
 // S9: an actuación that has not been reported yet. Same derivation as Fase 7
@@ -61,6 +92,7 @@ const PENDIENTE_SELECT = `
   ,   pa.id_funcion                             AS idFuncion
   ,   af.codigo                                 AS funcionCodigo
   ,   af.nombre                                 AS funcionNombre
+  ,   ${NIVEL_SQL}                              AS nivel
   ,   COALESCE(tc.valor, tg.valor)              AS valor
   ,   CASE
         WHEN tc.valor IS NOT NULL THEN 'CAMPEONATO'
@@ -74,13 +106,16 @@ const PENDIENTE_SELECT = `
    AND p.Codigo = pa.codigo_partido
   LEFT JOIN bdsiscamp.campeonatos c ON c.IdCamp = pa.id_campeonato
   JOIN empleados e ON e.id = pa.id_arbitro_act
+  LEFT JOIN arbitros_nivel an ON an.id_empleado = pa.id_arbitro_act
   LEFT JOIN pagos pg ON pg.id_partidos_arbitro = pa.id
   LEFT JOIN tarifas_pago tc
     ON tc.id_campeonato = pa.id_campeonato
    AND tc.id_funcion = pa.id_funcion
+   AND tc.nivel = ${NIVEL_SQL}
   LEFT JOIN tarifas_pago tg
     ON tg.id_campeonato = 0
    AND tg.id_funcion = pa.id_funcion
+   AND tg.nivel = ${NIVEL_SQL}
   WHERE p.Estado = 'Jugado'
     AND pa.id_arbitro_act IS NOT NULL
     AND pg.id IS NULL
@@ -125,6 +160,7 @@ const ACTUACION_SELECT = `
   ,   pa.codigo_partido                       AS codigoPartido
   ,   pa.id_funcion                           AS idFuncion
   ,   af.codigo                               AS funcionCodigo
+  ,   ${NIVEL_SQL}                            AS nivel
   ,   DATE_FORMAT(p.Fecha, '%Y-%m-%d')        AS fechaPartido
   ,   p.Estado                                AS estadoPartido
   ,   pg.estado                               AS pagoEstado
@@ -133,6 +169,7 @@ const ACTUACION_SELECT = `
   LEFT JOIN bdsiscamp.v_partidos p
     ON p.IdCamp = pa.id_campeonato
    AND p.Codigo = pa.codigo_partido
+  LEFT JOIN arbitros_nivel an ON an.id_empleado = pa.id_arbitro_act
   LEFT JOIN pagos pg ON pg.id_partidos_arbitro = pa.id
   WHERE pa.id = ?
 `;
@@ -159,36 +196,43 @@ const mapPago = (row) => ({
 
 export class PagoModel {
   // S8: the full function catalogue by `orden` plus every existing tariff, the
-  // `id_campeonato = 0` default included, by function code and then campeonato.
+  // `id_campeonato = 0` default included, by function code, campeonato and level.
+  // S4: the payload also carries the category catalogue for the screen.
   static async listarTarifas() {
     const [funciones] = await db.pitar.query(`${FUNCION_SELECT} ORDER BY af.orden`);
     const [rows] = await db.pitar.query(
-      `${TARIFA_SELECT} ORDER BY af.codigo, t.id_campeonato`,
+      `${TARIFA_SELECT} ORDER BY af.codigo, t.id_campeonato, t.nivel`,
     );
-    return { funciones, tarifas: rows.map(mapTarifa) };
+    return {
+      funciones,
+      tarifas: rows.map(mapTarifa),
+      categorias: CATEGORIAS_TARIFA,
+    };
   }
 
-  static async funcionExiste(idFuncion) {
+  // S4: the function's ambito (`PARTIDO` / `ORGANIZACION`) decides which levels
+  // are valid; `null` means the function does not exist.
+  static async funcionAmbito(idFuncion) {
     const [rows] = await db.pitar.query(
-      "SELECT 1 FROM arbitros_funciones WHERE id = ? LIMIT 1",
+      "SELECT ambito FROM arbitros_funciones WHERE id = ? LIMIT 1",
       [idFuncion],
     );
-    return rows.length > 0;
+    return rows[0]?.ambito ?? null;
   }
 
-  // S8: upsert on the (id_campeonato, id_funcion) unique key. A tariff is
+  // S1: upsert on the (id_campeonato, id_funcion, nivel) unique key. A tariff is
   // overwritten, never duplicated and never deleted. The row is re-read so the
   // response always carries what the database actually stores.
-  static async guardarTarifa({ idCampeonato, idFuncion, valor }) {
+  static async guardarTarifa({ idCampeonato, idFuncion, nivel, valor }) {
     await db.pitar.execute(
-      `INSERT INTO tarifas_pago (id_campeonato, id_funcion, valor)
-       VALUES (?, ?, ?)
+      `INSERT INTO tarifas_pago (id_campeonato, id_funcion, nivel, valor)
+       VALUES (?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE valor = VALUES(valor)`,
-      [idCampeonato, idFuncion, valor],
+      [idCampeonato, idFuncion, nivel, valor],
     );
     const [rows] = await db.pitar.query(
-      `${TARIFA_SELECT} WHERE t.id_campeonato = ? AND t.id_funcion = ?`,
-      [idCampeonato, idFuncion],
+      `${TARIFA_SELECT} WHERE t.id_campeonato = ? AND t.id_funcion = ? AND t.nivel = ?`,
+      [idCampeonato, idFuncion, nivel],
     );
     return mapTarifa(rows[0]);
   }
@@ -271,17 +315,20 @@ export class PagoModel {
     return rows.length ? mapPago(rows[0]) : undefined;
   }
 
-  // S2 resolution order, in one query: the campeonato row first, the
-  // `id_campeonato = 0` default second. `null` means "sin tarifa".
-  static async resolverValor(idCampeonato, idFuncion) {
+  // S3: resolution order in one query: the campeonato row first, the
+  // `id_campeonato = 0` default second, both for the SAME level. There is no
+  // comodín: a different level never resolves with another level's tariff.
+  // `null` means "sin tarifa".
+  static async resolverValor(idCampeonato, idFuncion, nivel) {
     const [rows] = await db.pitar.query(
       `SELECT valor
          FROM tarifas_pago
         WHERE id_funcion = ?
+          AND nivel = ?
           AND id_campeonato IN (?, 0)
         ORDER BY CASE WHEN id_campeonato = 0 THEN 1 ELSE 0 END
         LIMIT 1`,
-      [idFuncion, idCampeonato],
+      [idFuncion, nivel, idCampeonato],
     );
     return numero(rows[0]?.valor ?? null);
   }
@@ -307,6 +354,7 @@ export class PagoModel {
     const valor = await this.resolverValor(
       actuacion.idCampeonato,
       actuacion.idFuncion,
+      actuacion.nivel,
     );
     if (valor == null) {
       throw new PagoError("SIN_TARIFA", {

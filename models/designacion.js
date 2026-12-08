@@ -72,10 +72,12 @@ export class DesignacionModel {
 
   // --- Funciones pendientes de varios partidos (designación rápida) ----------
 
-  // Missing referee functions of each match, computed against the FULL
-  // `arbitros_funciones` catalog (never a hardcoded list in the API): a catalog
-  // function with no `partidos_arbitros` row for the match
-  // (id_campeonato, codigo_partido) is still pending. The matches come from
+  // Missing referee functions of each match, computed against the FULL catalog
+  // of per-match functions (never a hardcoded list in the API): a catalog
+  // function of ámbito PARTIDO with no `partidos_arbitros` row for the match
+  // (id_campeonato, codigo_partido) is still pending. The dirección y apoyo
+  // roles (DC/CA/PA) are ámbito ORGANIZACION: they live in the catalog but a
+  // match is not waiting for them, so they never show as pending. The matches come from
   // SISCAMP and the designations from PITAR (separate pools, no JOIN), so the
   // caller passes the match keys it already read.
   // Returns a Map keyed "id_campeonato:codigo_partido" →
@@ -91,7 +93,7 @@ export class DesignacionModel {
 
     const [[catalogo], [asignadas]] = await Promise.all([
       db.pitar.query(
-        "SELECT id, codigo, nombre FROM arbitros_funciones ORDER BY orden",
+        "SELECT id, codigo, nombre FROM arbitros_funciones WHERE ambito = 'PARTIDO' ORDER BY orden",
       ),
       db.pitar.query(
         `SELECT id_campeonato, codigo_partido, id_funcion

@@ -32,6 +32,25 @@ Environment Variables** (producción). Ver `.env.example` para la lista completa
 | `APP_URL` | URL del frontend, usada en el enlace de recuperación de contraseña |
 | `MAIL_HOST` / `MAIL_PORT` / `MAIL_SECURE` / `MAIL_USER` / `MAIL_PASS` / `MAIL_FROM` | SMTP para los correos de bienvenida y de recuperación |
 
+## Pruebas
+
+```bash
+pnpm test              # suite sin base de datos (la que corre el CI)
+PITAR_DB_E2E=1 pnpm test   # agrega las pruebas de SQL real contra MySQL local
+```
+
+La suite normal sustituye los modelos por dobles y nunca abre una conexión: es
+la que corre en `.github/workflows/ci.yml`, que no tiene servicio de MySQL. Los
+archivos que sí necesitan base están detrás de `PITAR_DB_E2E=1` y se saltan por
+completo cuando la variable no está; sin ella solo cuentan como *skipped*.
+
+`tests/pagos-sql.test.js` es de ese segundo grupo: ejercita de verdad el SQL de
+`PagoModel` (orden de resolución de tarifa —campeonato antes que defecto—, la
+exclusión de lo ya pagado y el upsert de `tarifas_pago` contra la clave única).
+Toma de SISCAMP un partido en estado `Jugado` **solo para leerlo**, siembra filas
+únicamente en el esquema `pitar` y las borra en `afterAll`. Por eso conviene
+correrlo contra la base de pruebas, no contra una con datos que importen.
+
 ## Despliegue en Vercel
 
 El proyecto usa la **detección automática de Express** de Vercel: `app.js`

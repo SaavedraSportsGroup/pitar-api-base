@@ -2,7 +2,7 @@ import { DesignacionModel } from "../models/designacion.js";
 import { CampeonatoModel } from "../models/campeonato.js";
 import { sendDesignacionEmail } from "../config/mail.js";
 import { NotificacionModel } from "../models/notificacion.js";
-
+import { UsuarioModel } from "../models/usuario.js";
 const invalidId = (raw) => {
   const n = Number(raw);
   return !Number.isInteger(n) || n <= 0;
@@ -10,6 +10,11 @@ const invalidId = (raw) => {
 
 const invalidCodigo = (raw) =>
   typeof raw !== "string" || raw.trim().length === 0 || raw.trim().length > 7;
+
+// Estados posibles del campo propio `partidos_arbitros.estado_confirmacion`.
+const ESTADOS_CONFIRMACION = Object.freeze(["Pendiente", "Confirmado"]);
+
+const DENY_MESSAGE = "No tiene permisos para realizar esta acción";
 
 // Validates and normalizes the (campeonato, partido) key from the URL. Returns
 // `{ error, message }` when invalid, or `{ idCampeonato, codigoPartido }`.
@@ -190,8 +195,67 @@ const notificarDesignacion = (fila, tipo = "designacion_asignada") => {
   })();
 };
 
-export class DesignacionController {
-  // GET /api/campeonatos/:id/partidos/:codigo/arbitros
+// Aviso al programador cuando un árbitro confirma su designación.
+// `notificaciones` es por empleado (`id_empleado`), así que primero se resuelve
+// qué empleados tienen rol ADM/GER y después se crea una fila por cada uno.
+// Fire-and-forget: ningún fallo alcanza la respuesta ni revierte la confirmación.
+const notificarConfirmacion = (fila) => {
+  (async () => {
+    let destinatarios;
+    try {
+      destinatarios = await UsuarioModel.getEmpleadoIdsPorRoles(["ADM", "GER"]);
+    } catch (error) {
+      console.error(
+        "Error al resolver los destinatarios de la confirmación:",
+        error.message,
+      );
+      return;
+    }
+    if (!Array.isArray(destinatarios) || destinatarios.length === 0) return;
+
+    let partido;
+    try {
+      partido = await DesignacionModel.datosPartido({
+        idCampeonato: fila.id_campeonato,
+        codigoPartido: fila.codigo_partido,
+      });
+    } catch (error) {
+      console.error(
+        "Error al leer el partido para notificar la confirmación:",
+        error.message,
+      );
+      return;
+    }
+    if (!partido) return;
+
+    // `notificaciones.mensaje` es VARCHAR(255): el nombre del árbitro es dato de
+    // usuario, así que se acota en vez de dejar que el INSERT falle.
+    const mensaje = `${fila.des_nombre} confirmó el partido ${fila.codigo_partido} del ${formatearFecha(partido.fecha)} como ${fila.funcion_codigo} (${fila.funcion_nombre}).`.slice(
+      0,
+      255,
+    );
+
+    for (const idEmpleado of destinatarios) {
+      try {
+        await NotificacionModel.create({
+          idEmpleado,
+          tipo: "designacion_confirmada",
+          titulo: "Designación confirmada",
+          mensaje,
+          idCampeonato: fila.id_campeonato,
+          codigoPartido: fila.codigo_partido,
+        });
+      } catch (error) {
+        console.error(
+          "Error al crear la notificación de la confirmación:",
+          error.message,
+        );
+      }
+    }
+  })();
+};
+
+export class DesignacionController {  // GET /api/campeonatos/:id/partidos/:codigo/arbitros
   static listar = async (req, res) => {
     try {
       const ctx = getPartidoCtx(req);
@@ -363,6 +427,61 @@ export class DesignacionController {
       return res.json({ message: "Designación eliminada exitosamente" });
     } catch (error) {
       console.log("Error al eliminar designación.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
+
+  // PATCH /api/designaciones/:id/confirmacion
+  // Body: { estado: "Confirmado" | "Pendiente" }
+  // El árbitro designado confirma su propia designación; ADM/GER la devuelven a
+  // Pendiente. No toca el `Estado` del partido, que es de SISCAMP.
+  static confirmacion = async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (invalidId(id)) {
+        return res.status(400).json({ message: "id de designación inválido" });
+      }
+
+      const { estado } = req.body ?? {};
+      if (!ESTADOS_CONFIRMACION.includes(estado)) {
+        return res.status(400).json({
+          message: "estado de confirmación inválido (Confirmado o Pendiente)",
+        });
+      }
+
+      const fila = await DesignacionModel.getById(id);
+      if (!fila) {
+        return res.status(404).json({ message: "Designación no encontrada" });
+      }
+
+      const roleCodes = Array.isArray(req.user?.roleCodes)
+        ? req.user.roleCodes
+        : [];
+      const esProgramador =
+        roleCodes.includes("ADM") || roleCodes.includes("GER");
+      const esDesignado =
+        req.user?.id_empleado != null &&
+        String(req.user.id_empleado) === String(fila.id_arbitro_des);
+
+      // Confirmar es del árbitro designado; revertir es del programador.
+      const autorizado = estado === "Confirmado" ? esDesignado : esProgramador;
+      if (!autorizado) {
+        return res.status(403).json({ message: DENY_MESSAGE });
+      }
+
+      // Idempotente: si ya está en el estado pedido no se reescribe ni se
+      // vuelve a notificar.
+      if (fila.estado_confirmacion === estado) {
+        return res.json(fila);
+      }
+
+      const actualizada = await DesignacionModel.setConfirmacion({ id, estado });
+
+      if (estado === "Confirmado") notificarConfirmacion(actualizada);
+
+      return res.json(actualizada);
+    } catch (error) {
+      console.log("Error al confirmar la designación.", error);
       return res.status(500).json({ message: "Error interno del servidor" });
     }
   };

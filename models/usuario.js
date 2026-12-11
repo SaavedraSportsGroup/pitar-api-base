@@ -44,8 +44,28 @@ export class UsuarioModel {
     return rows.map((row) => row.codigo_rol);
   }
 
-  static async getUserCredentials(username) {
+  // Empleados de los usuarios ACTIVOS que tienen alguno de los roles dados. Se
+  // usa para el aviso al programador: `notificaciones` es por empleado
+  // (`notificaciones.id_empleado`), no por rol, así que hay que resolver a quién
+  // corresponde cada código. Un usuario sin ficha de empleado no puede recibir
+  // la notificación (la FK lo impediría) y por eso queda fuera.
+  static async getEmpleadoIdsPorRoles(codigos) {
+    const lista = Array.isArray(codigos) ? codigos.filter(Boolean) : [];
+    if (lista.length === 0) return [];
+
     const [rows] = await db.pitar.query(
+      `SELECT DISTINCT e.id AS id_empleado
+         FROM usuarios u
+         JOIN usuario_rol ur ON ur.id_usuario = u.id
+         JOIN roles r ON r.id = ur.id_rol
+         JOIN empleados e ON e.id_usuario = u.id
+        WHERE r.codigo IN (?) AND u.activo = 1`,
+      [lista],
+    );
+    return rows.map((row) => row.id_empleado);
+  }
+
+  static async getUserCredentials(username) {    const [rows] = await db.pitar.query(
       "SELECT * FROM usuarios WHERE username = ?",
       [username],
     );

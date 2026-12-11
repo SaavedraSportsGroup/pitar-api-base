@@ -33,6 +33,17 @@ const requireOwnEmpleadoParam = (paramName) => (req, res, next) => {
 
 const designacionesRouter = Router();
 
+// PATCH /api/designaciones/:id/confirmacion
+// Body: { estado: "Confirmado" | "Pendiente" }. El propio árbitro designado
+// confirma; ADM/GER revierte. La propiedad de la designación se verifica en el
+// controlador contra req.user.id_empleado (aquí no hay :idEmpleado en la URL).
+designacionesRouter.patch(
+  "/:id/confirmacion",
+  AuthMiddleware,
+  requireRole("ARB", "ADM", "GER"),
+  DesignacionController.confirmacion,
+);
+
 // GET /api/designaciones/empleado/:idEmpleado
 // The employee's own designations (as designated referee) with partido data.
 designacionesRouter.get(

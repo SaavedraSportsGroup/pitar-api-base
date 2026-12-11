@@ -23,6 +23,7 @@ const BASE_SELECT = `
   ,   pa.id_arbitro_act
   ,   act.username                                AS act_codigo
   ,   CONCAT(act_e.nombres, ' ', act_e.apellidos) AS act_nombre
+  ,   pa.estado_confirmacion                        AS estado_confirmacion
   FROM partidos_arbitros pa
   JOIN arbitros_funciones af ON af.id = pa.id_funcion
   LEFT JOIN empleados des_e ON des_e.id = pa.id_arbitro_des
@@ -197,8 +198,18 @@ export class DesignacionModel {
     return this.getPorFuncion({ idCampeonato, codigoPartido, idFuncion });
   }
 
-  static async remove({ idCampeonato, codigoPartido, idFuncion }) {
-    const [result] = await db.pitar.execute(
+  // Estado de confirmación del árbitro (no del partido). Es un campo propio de
+  // PITAR: el `Estado` que muestra "Mis partidos" viene de SISCAMP
+  // (`bdsiscamp.v_partidos.Estado`) y PITAR nunca lo escribe.
+  static async setConfirmacion({ id, estado }) {
+    await db.pitar.execute(
+      "UPDATE partidos_arbitros SET estado_confirmacion = ? WHERE id = ?",
+      [estado, id],
+    );
+    return this.getById(id);
+  }
+
+  static async remove({ idCampeonato, codigoPartido, idFuncion }) {    const [result] = await db.pitar.execute(
       `DELETE FROM partidos_arbitros
         WHERE id_campeonato = ? AND codigo_partido = ? AND id_funcion = ?`,
       [idCampeonato, codigoPartido, idFuncion],

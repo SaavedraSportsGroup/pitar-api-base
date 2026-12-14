@@ -1,13 +1,8 @@
 import { ActuacionModel } from "../models/actuacion.js";
-import { CATEGORIAS_TARIFA, PagoModel } from "../models/pago.js";
+import { PagoModel } from "../models/pago.js";
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ESTADOS_PAGO = ["REPORTADO", "PAGADO"];
-
-// S4: the categories a cancha function can be paid by. The empty level is also
-// admitted because ORGANIZACION functions (DC/CA/PA) carry no category (S1).
-const NIVELES_TARIFA = CATEGORIAS_TARIFA.map((categoria) => categoria.nivel);
-const NIVELES_ADMITIDOS = new Set(["", ...NIVELES_TARIFA]);
 
 // The date is accepted only when it round-trips through `YYYY-MM-DD`: `new Date`
 // happily rolls a non-existent calendar date over (2026-02-30 becomes 2026-03-02,
@@ -149,12 +144,15 @@ export class PagoController {
         });
       }
 
-      // S4: the level travels with the key. An omitted level means the empty one
-      // (the only valid value for an ORGANIZACION function).
+      // S4/S12: los niveles válidos son los del catálogo vivo (`tablas_codigos`),
+      // no una constante; el nivel vacío se admite porque las funciones de
+      // ORGANIZACION (DC/CA/PA) no llevan categoría (S1).
       const nivel = req.body?.nivel ?? "";
-      if (typeof nivel !== "string" || !NIVELES_ADMITIDOS.has(nivel)) {
+      const categorias = await PagoModel.categoriasTarifa();
+      const niveles = categorias.map((categoria) => categoria.nivel);
+      if (typeof nivel !== "string" || !["", ...niveles].includes(nivel)) {
         return res.status(400).json({
-          message: `El nivel debe ser uno de: ${NIVELES_TARIFA.join(", ")}.`,
+          message: `El nivel debe ser uno de: ${niveles.join(", ")}.`,
         });
       }
 

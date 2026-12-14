@@ -45,31 +45,60 @@ const FUNCION_SELECT = `
   FROM arbitros_funciones af
 `;
 
-// S4: the six categories a cancha tariff is keyed by, with the label the screen
-// shows. This constant is the single source for the API payload and the UI, so
-// neither has to hard-code the list.
-export const CATEGORIAS_TARIFA = [
-  { nivel: "N-A", nombre: "Nacional A" },
-  { nivel: "N-B", nombre: "Nacional B" },
-  { nivel: "N-C", nombre: "Nacional C" },
-  { nivel: "D", nombre: "Departamental" },
-  { nivel: "I", nombre: "Internacional" },
-  { nivel: "L", nombre: "Local" },
-];
+// S9: la lista de categorías de tarifa sale de `tablas_codigos`: cada fila de
+// `ARBITROS_CATEGORIA` aporta la categoría y sus niveles son las filas de
+// `ARBITROS_NIVEL` cuyo `valor_auxiliar` iguala su código (N → A, ASP, B, C;
+// D → D1, D2; I y L no tienen). La clave se compone `<categoria>-<nivel>`
+// quitando del nivel el prefijo de la categoría cuando lo lleva (`D1` → `D-1`);
+// una categoría sin niveles vale por sí misma. Función pura para poder probarla
+// sin base; el orden es por código de categoría y de nivel.
+export const componerCategorias = (categorias, niveles) => {
+  const porCategoria = new Map();
+  for (const nivel of niveles) {
+    const lista = porCategoria.get(nivel.valor_auxiliar) || [];
+    lista.push(nivel);
+    porCategoria.set(nivel.valor_auxiliar, lista);
+  }
 
-// S2: the tariff key of a cancha function, derived from the level of the
-// employee who acted (`arbitros_nivel.categoria` + `rango`). This expression is
-// the single source used by the pending list, both tariff joins and the report;
-// the CASE is never duplicated. An ORGANIZACION function is always the empty
-// level (S1), and a missing row or a NULL category falls back to it too (L4).
+  const porCodigo = (a, b) => String(a.codigo).localeCompare(String(b.codigo));
+  const filas = [];
+
+  for (const categoria of [...categorias].sort(porCodigo)) {
+    const subniveles = [...(porCategoria.get(categoria.codigo) || [])].sort(
+      porCodigo,
+    );
+    if (subniveles.length === 0) {
+      filas.push({ nivel: categoria.codigo, nombre: categoria.descripcion });
+      continue;
+    }
+    for (const nivel of subniveles) {
+      const codigo = String(nivel.codigo);
+      const sufijo = codigo.startsWith(categoria.codigo)
+        ? codigo.slice(categoria.codigo.length)
+        : codigo;
+      filas.push({
+        nivel: `${categoria.codigo}-${sufijo}`,
+        nombre: `${categoria.descripcion} ${nivel.descripcion}`,
+      });
+    }
+  }
+
+  return filas;
+};
+
+// S2 (amended 2026-12-13): the tariff key of a cancha function is composed the
+// same way the catalogue composes it: `<categoria>-<rango>` with the category
+// prefix removed from the rank when it carries one (D + D1 → D-1), the category
+// alone when it has no levels (I, L), and '' for ORGANIZACION functions or when
+// the datum is missing. This expression is the single source used by the pending
+// list, both tariff joins and the report; the CASE is never duplicated.
 const NIVEL_SQL = `
     CASE
       WHEN af.ambito <> 'PARTIDO' THEN ''
-      WHEN an.categoria = 'N' AND an.rango IN ('A', 'B', 'C') THEN CONCAT('N-', an.rango)
-      WHEN an.categoria = 'D' THEN 'D'
-      WHEN an.categoria = 'I' THEN 'I'
-      WHEN an.categoria = 'L' THEN 'L'
-      ELSE ''
+      WHEN an.categoria IS NULL THEN ''
+      WHEN an.categoria IN ('I', 'L') THEN an.categoria
+      WHEN an.rango IS NULL THEN ''
+      ELSE CONCAT(an.categoria, '-', IF(LEFT(an.rango, 1) = an.categoria, SUBSTRING(an.rango, 2), an.rango))
     END
 `;
 
@@ -206,8 +235,26 @@ export class PagoModel {
     return {
       funciones,
       tarifas: rows.map(mapTarifa),
-      categorias: CATEGORIAS_TARIFA,
+      categorias: await this.categoriasTarifa(),
     };
+  }
+
+  // S9: el catálogo de categorías tal como lo publica la pantalla (clave + label),
+  // derivado de `tablas_codigos`. Son dos lecturas chicas: el catálogo tiene ~10 filas.
+  static async categoriasTarifa() {
+    const [categorias] = await db.pitar.query(
+      `SELECT codigo, descripcion
+         FROM tablas_codigos
+        WHERE tabla = 'ARBITROS_CATEGORIA'
+        ORDER BY codigo`,
+    );
+    const [niveles] = await db.pitar.query(
+      `SELECT codigo, descripcion, valor_auxiliar
+         FROM tablas_codigos
+        WHERE tabla = 'ARBITROS_NIVEL'
+        ORDER BY codigo`,
+    );
+    return componerCategorias(categorias, niveles);
   }
 
   // S4: the function's ambito (`PARTIDO` / `ORGANIZACION`) decides which levels

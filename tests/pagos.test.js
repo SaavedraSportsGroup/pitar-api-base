@@ -2,7 +2,19 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import app from "../app.js";
-import { CATEGORIAS_TARIFA } from "../models/pago.js";
+// Catálogo vigente de `tablas_codigos` (ARBITROS_CATEGORIA + ARBITROS_NIVEL): Nacional
+// A / Aspirante C / B / C, Departamental Nivel 1 y 2, Internacional y Local. Lo
+// devuelve `PagoModel.categoriasTarifa()`, que aquí está doblado.
+const CATEGORIAS = [
+  { nivel: "D-1", nombre: "Departamental Nivel 1" },
+  { nivel: "D-2", nombre: "Departamental Nivel 2" },
+  { nivel: "I", nombre: "Internacional" },
+  { nivel: "L", nombre: "Local" },
+  { nivel: "N-A", nombre: "Nacional A" },
+  { nivel: "N-ASP", nombre: "Nacional Aspirante C" },
+  { nivel: "N-B", nombre: "Nacional B" },
+  { nivel: "N-C", nombre: "Nacional C" },
+];
 
 // The models are doubled: what is verified is the HTTP contract of Fase 8
 // (status codes, exact Spanish messages, role scoping and payload shape), not
@@ -10,6 +22,7 @@ import { CATEGORIAS_TARIFA } from "../models/pago.js";
 const { pagos } = vi.hoisted(() => ({
   pagos: {
     listarTarifas: vi.fn(),
+    categoriasTarifa: vi.fn(),
     guardarTarifa: vi.fn(),
     funcionAmbito: vi.fn(),
     listarPendientes: vi.fn(),
@@ -115,9 +128,10 @@ beforeEach(() => {
   pagos.listarTarifas.mockResolvedValue({
     funciones: [],
     tarifas: [],
-    categorias: CATEGORIAS_TARIFA,
+    categorias: CATEGORIAS,
   });
   pagos.funcionAmbito.mockResolvedValue("PARTIDO");
+  pagos.categoriasTarifa.mockResolvedValue(CATEGORIAS);
   pagos.listarPendientes.mockResolvedValue([]);
   pagos.listarPagos.mockResolvedValue([]);
   pagos.listarPorEmpleado.mockResolvedValue([]);
@@ -248,7 +262,7 @@ describe("GET /api/pagos/tarifas", () => {
     pagos.listarTarifas.mockResolvedValue({
       funciones,
       tarifas: [tarifa({ idCampeonato: 0 }), tarifa({ idCampeonato: 26, valor: 60000 })],
-      categorias: CATEGORIAS_TARIFA,
+      categorias: CATEGORIAS,
     });
     const token = entrar(ADM);
 
@@ -270,7 +284,7 @@ describe("GET /api/pagos/tarifas", () => {
     pagos.listarTarifas.mockResolvedValue({
       funciones,
       tarifas: [],
-      categorias: CATEGORIAS_TARIFA,
+      categorias: CATEGORIAS,
     });
     const token = entrar(CNT);
 
@@ -282,14 +296,14 @@ describe("GET /api/pagos/tarifas", () => {
     expect(res.body).toEqual({
       funciones,
       tarifas: [],
-      categorias: CATEGORIAS_TARIFA,
+      categorias: CATEGORIAS,
     });
     expect(res.body.funciones).toHaveLength(2);
   });
 
   // S4: the screen receives the level of every tariff, the ambito of every
-  // function and the six categories with their label, so it hard-codes neither.
-  it("agrega el nivel a cada tarifa, el ámbito a cada función y las seis categorías", async () => {
+  // function and the eight categories with their label, so it hard-codes neither.
+  it("agrega el nivel a cada tarifa, el ámbito a cada función y las ocho categorías", async () => {
     const funciones = [
       funcion(),
       funcion({
@@ -312,7 +326,7 @@ describe("GET /api/pagos/tarifas", () => {
           valor: 80000,
         }),
       ],
-      categorias: CATEGORIAS_TARIFA,
+      categorias: CATEGORIAS,
     });
     const token = entrar(CNT);
 
@@ -324,12 +338,14 @@ describe("GET /api/pagos/tarifas", () => {
     expect(res.body.tarifas.map((t) => t.nivel)).toEqual(["N-A", ""]);
     expect(res.body.funciones.map((f) => f.ambito)).toEqual(["PARTIDO", "ORGANIZACION"]);
     expect(res.body.categorias).toEqual([
-      { nivel: "N-A", nombre: "Nacional A" },
-      { nivel: "N-B", nombre: "Nacional B" },
-      { nivel: "N-C", nombre: "Nacional C" },
-      { nivel: "D", nombre: "Departamental" },
+      { nivel: "D-1", nombre: "Departamental Nivel 1" },
+      { nivel: "D-2", nombre: "Departamental Nivel 2" },
       { nivel: "I", nombre: "Internacional" },
       { nivel: "L", nombre: "Local" },
+      { nivel: "N-A", nombre: "Nacional A" },
+      { nivel: "N-ASP", nombre: "Nacional Aspirante C" },
+      { nivel: "N-B", nombre: "Nacional B" },
+      { nivel: "N-C", nombre: "Nacional C" },
     ]);
   });
 });
@@ -404,7 +420,7 @@ describe("PUT /api/pagos/tarifas", () => {
   it("responde 400 con un nivel que no está en el catálogo", async () => {
     const token = entrar(ADM);
 
-    for (const nivel of ["N-D", "ASP", "D1", "n-a", " N-A", 5, true]) {
+    for (const nivel of ["N-D", "ASP", "D1", "D", "n-a", " N-A", 5, true]) {
       const res = await request(app)
         .put("/api/pagos/tarifas")
         .set("Authorization", `Bearer ${token}`)
@@ -412,7 +428,8 @@ describe("PUT /api/pagos/tarifas", () => {
 
       expect(res.status).toBe(400);
       expect(res.body).toEqual({
-        message: "El nivel debe ser uno de: N-A, N-B, N-C, D, I, L.",
+        message:
+          "El nivel debe ser uno de: D-1, D-2, I, L, N-A, N-ASP, N-B, N-C.",
       });
     }
     expect(pagos.funcionAmbito).not.toHaveBeenCalled();

@@ -32,7 +32,7 @@ const VAPID = {
 };
 
 const SUSCRIPCION = {
-  endpoint: "https://push.example.com/abc",
+  endpoint: "https://fcm.googleapis.com/fcm/send/abc",
   keys: { p256dh: "p256dh-clave", auth: "auth-clave" },
 };
 
@@ -126,6 +126,48 @@ describe("POST /api/push/suscripciones", () => {
 
       expect(res.status).toBe(400);
       expect(res.body).toEqual({ message: "Suscripción inválida." });
+    }
+    expect(suscripciones.upsert).not.toHaveBeenCalled();
+  });
+
+  it("solo acepta endpoints de servicios push conocidos (evita SSRF)", async () => {
+    const token = entrar(ARB);
+    const permitidos = [
+      "https://fcm.googleapis.com/fcm/send/abc",
+      "https://updates.push.services.mozilla.com/wpush/v2/abc",
+      "https://web.push.apple.com/abc",
+      "https://wns2-par02p.notify.windows.com/w/?token=abc",
+    ];
+
+    for (const endpoint of permitidos) {
+      const res = await conToken("post", "/api/push/suscripciones", token).send({
+        endpoint,
+        keys: SUSCRIPCION.keys,
+      });
+      expect(res.status, endpoint).toBe(201);
+    }
+
+    suscripciones.upsert.mockClear();
+    const rechazados = [
+      "http://fcm.googleapis.com/fcm/send/abc",
+      "https://127.0.0.1/push",
+      "https://localhost/push",
+      "https://169.254.169.254/latest/meta-data",
+      "https://fcm.googleapis.com.evil.example/abc",
+      "https://fcm.googleapis.com:8443/fcm/send/abc",
+      "https://user:pass@fcm.googleapis.com/fcm/send/abc",
+      "https://interno.example/push",
+    ];
+
+    for (const endpoint of rechazados) {
+      const res = await conToken("post", "/api/push/suscripciones", token).send({
+        endpoint,
+        keys: SUSCRIPCION.keys,
+      });
+      expect(res.status, endpoint).toBe(400);
+      expect(res.body, endpoint).toEqual({
+        message: "Suscripción inválida.",
+      });
     }
     expect(suscripciones.upsert).not.toHaveBeenCalled();
   });

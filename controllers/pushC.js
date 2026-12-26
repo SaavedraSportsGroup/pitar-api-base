@@ -6,10 +6,33 @@ const SUSCRIPCION_INVALIDA = "Suscripción inválida.";
 const textoNoVacio = (valor) =>
   typeof valor === "string" && valor.trim().length > 0;
 
+// Servicios de push reales: un endpoint arbitrario haría que el servidor
+// postee a hosts internos en cada notificación (SSRF).
+const HOSTS_PUSH = [
+  "fcm.googleapis.com",
+  "android.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "web.push.apple.com",
+];
+
+const esEndpointPushValido = (valor) => {
+  if (!textoNoVacio(valor)) return false;
+  let url;
+  try {
+    url = new URL(valor.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  if (url.username || url.password || url.port) return false;
+  const host = url.hostname.toLowerCase();
+  return HOSTS_PUSH.includes(host) || host.endsWith(".notify.windows.com");
+};
+
 const leerSuscripcion = (body) => {
   if (!body || typeof body !== "object") return null;
   const { endpoint, keys } = body;
-  if (!textoNoVacio(endpoint)) return null;
+  if (!esEndpointPushValido(endpoint)) return null;
   if (!keys || typeof keys !== "object") return null;
   if (!textoNoVacio(keys.p256dh) || !textoNoVacio(keys.auth)) return null;
   return {

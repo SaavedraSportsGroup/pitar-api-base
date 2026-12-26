@@ -31,6 +31,7 @@ Environment Variables** (producción). Ver `.env.example` para la lista completa
 | `ALLOWED_ORIGINS` | Orígenes permitidos por CORS, separados por coma (los del frontend) |
 | `APP_URL` | URL del frontend, usada en el enlace de recuperación de contraseña |
 | `MAIL_HOST` / `MAIL_PORT` / `MAIL_SECURE` / `MAIL_USER` / `MAIL_PASS` / `MAIL_FROM` | SMTP para los correos de bienvenida y de recuperación |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Credenciales Web Push para notificaciones al dispositivo; sin las tres no se envían push |
 
 ## Pruebas
 
@@ -84,6 +85,14 @@ El `AuthMiddleware` acepta también la cookie `authToken`, pero esa cookie se
 emite con `SameSite=strict` y por tanto **no viaja entre dominios distintos**:
 si el frontend y la API están en dominios diferentes, usa siempre el header
 `Authorization`.
+
+## Notificaciones push
+
+- `GET /api/push/clave-publica` → `{ "publicKey": "<VAPID_PUBLIC_KEY>" }` (503 si faltan variables VAPID).
+- `POST /api/push/suscripciones` → registra/actualiza la suscripción del dispositivo del empleado autenticado.
+- `DELETE /api/push/suscripciones` → elimina la suscripción del dispositivo del empleado autenticado (idempotente).
+
+Todas requieren el mismo JWT (Bearer o cookie `authToken`) que `/api/notificaciones`.
 
 ## Endpoints de salud
 

@@ -1,0 +1,81 @@
+import { PushSuscripcionModel } from "../models/pushSuscripcion.js";
+import { getVapidConfig } from "../services/pushService.js";
+
+const SUSCRIPCION_INVALIDA = "Suscripción inválida.";
+
+const textoNoVacio = (valor) =>
+  typeof valor === "string" && valor.trim().length > 0;
+
+const leerSuscripcion = (body) => {
+  if (!body || typeof body !== "object") return null;
+  const { endpoint, keys } = body;
+  if (!textoNoVacio(endpoint)) return null;
+  if (!keys || typeof keys !== "object") return null;
+  if (!textoNoVacio(keys.p256dh) || !textoNoVacio(keys.auth)) return null;
+  return {
+    endpoint: endpoint.trim(),
+    p256dh: keys.p256dh,
+    auth: keys.auth,
+  };
+};
+
+const idEmpleadoDe = (req) =>
+  req.user?.id_empleado == null ? null : Number(req.user.id_empleado);
+
+export class PushController {
+  // GET /api/push/clave-publica
+  static clavePublica = (req, res) => {
+    const config = getVapidConfig();
+    if (!config) {
+      return res
+        .status(503)
+        .json({ message: "Las notificaciones push no están configuradas." });
+    }
+    return res.status(200).json({ publicKey: config.publicKey });
+  };
+
+  // POST /api/push/suscripciones
+  static suscribir = async (req, res) => {
+    try {
+      const datos = leerSuscripcion(req.body);
+      if (!datos) {
+        return res.status(400).json({ message: SUSCRIPCION_INVALIDA });
+      }
+
+      const idEmpleado = idEmpleadoDe(req);
+      if (!idEmpleado) {
+        return res
+          .status(400)
+          .json({ message: "El usuario no tiene empleado asociado." });
+      }
+
+      await PushSuscripcionModel.upsert({ idEmpleado, ...datos });
+      return res.status(201).json({ message: "Suscripción registrada." });
+    } catch (error) {
+      console.log("Error al registrar suscripción push.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
+
+  // DELETE /api/push/suscripciones
+  static eliminar = async (req, res) => {
+    try {
+      const endpoint = req.body?.endpoint;
+      if (!textoNoVacio(endpoint)) {
+        return res.status(400).json({ message: SUSCRIPCION_INVALIDA });
+      }
+
+      const idEmpleado = idEmpleadoDe(req);
+      if (idEmpleado) {
+        await PushSuscripcionModel.eliminar({
+          endpoint: endpoint.trim(),
+          idEmpleado,
+        });
+      }
+      return res.status(200).json({ message: "Suscripción eliminada." });
+    } catch (error) {
+      console.log("Error al eliminar suscripción push.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
+}

@@ -3,6 +3,7 @@ import { CampeonatoModel } from "../models/campeonato.js";
 import { sendDesignacionEmail } from "../config/mail.js";
 import { NotificacionModel } from "../models/notificacion.js";
 import { UsuarioModel } from "../models/usuario.js";
+import { sendPushToEmployee } from "../services/pushService.js";
 const invalidId = (raw) => {
   const n = Number(raw);
   return !Number.isInteger(n) || n <= 0;
@@ -165,17 +166,26 @@ const notificarDesignacion = (fila, tipo = "designacion_asignada") => {
     }
     if (!partido) return;
 
+    const titulo =
+      tipo === "designacion_cambiada"
+        ? "Designación actualizada"
+        : "Nueva designación";
+    const mensaje = textoNotificacion(fila, partido, tipo);
     try {
-      await NotificacionModel.create({
+      const notificacion = await NotificacionModel.create({
         idEmpleado: fila.id_arbitro_des,
         tipo,
-        titulo:
-          tipo === "designacion_cambiada"
-            ? "Designación actualizada"
-            : "Nueva designación",
-        mensaje: textoNotificacion(fila, partido, tipo),
+        titulo,
+        mensaje,
         idCampeonato: fila.id_campeonato,
         codigoPartido: fila.codigo_partido,
+      });
+      // Same titulo/mensaje as the tray notice; never throws.
+      await sendPushToEmployee({
+        idEmpleado: fila.id_arbitro_des,
+        id: notificacion?.id,
+        titulo,
+        mensaje,
       });
     } catch (error) {
       console.error("Error al crear la notificación in-app:", error.message);
@@ -237,13 +247,19 @@ const notificarConfirmacion = (fila) => {
 
     for (const idEmpleado of destinatarios) {
       try {
-        await NotificacionModel.create({
+        const notificacion = await NotificacionModel.create({
           idEmpleado,
           tipo: "designacion_confirmada",
           titulo: "Designación confirmada",
           mensaje,
           idCampeonato: fila.id_campeonato,
           codigoPartido: fila.codigo_partido,
+        });
+        await sendPushToEmployee({
+          idEmpleado,
+          id: notificacion?.id,
+          titulo: "Designación confirmada",
+          mensaje,
         });
       } catch (error) {
         console.error(

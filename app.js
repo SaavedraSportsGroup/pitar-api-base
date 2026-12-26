@@ -11,6 +11,7 @@ import partidoRouter from "./routes/partidoR.js";
 import designacionesRouter from "./routes/designacionesR.js";
 import actuacionesRouter from "./routes/actuacionesR.js";
 import notificacionesRouter from "./routes/notificacionesR.js";
+import pushRouter from "./routes/pushR.js";
 import pagosRouter from "./routes/pagosR.js";
 import "dotenv/config";
 import cookieParser from "cookie-parser";
@@ -37,6 +38,7 @@ app.use("/api/designaciones", designacionesRouter);
 app.use("/api/actuaciones", actuacionesRouter);
 app.use("/api/pagos", pagosRouter);
 app.use("/api/notificaciones", notificacionesRouter);
+app.use("/api/push", pushRouter);
 
 // Salud del servicio. En Vercel no se sirven archivos estáticos desde Express:
 // estas rutas responden JSON para que el navegador no reciba un error.

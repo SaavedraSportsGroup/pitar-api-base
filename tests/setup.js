@@ -22,3 +22,10 @@ process.env.DB_SISCAMP_NAME ??= "siscamp_test";
 // MAIL_HOST/MAIL_USER y con ambos vacíos devuelve null sin intentar enviar.
 process.env.MAIL_HOST = "";
 process.env.MAIL_USER = "";
+
+// Web Push apagado por defecto: sin las tres variables VAPID, el servicio de
+// push no consulta suscripciones ni intenta enviar. Los tests que lo ejercitan
+// las definen y restauran por su cuenta.
+process.env.VAPID_PUBLIC_KEY = "";
+process.env.VAPID_PRIVATE_KEY = "";
+process.env.VAPID_SUBJECT = "";

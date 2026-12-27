@@ -134,6 +134,7 @@ describe("POST /api/push/suscripciones", () => {
     const token = entrar(ARB);
     const permitidos = [
       "https://fcm.googleapis.com/fcm/send/abc",
+      "https://jmt17.google.com/fcm/send/abc",
       "https://updates.push.services.mozilla.com/wpush/v2/abc",
       "https://web.push.apple.com/abc",
       "https://wns2-par02p.notify.windows.com/w/?token=abc",
@@ -154,6 +155,8 @@ describe("POST /api/push/suscripciones", () => {
       "https://localhost/push",
       "https://169.254.169.254/latest/meta-data",
       "https://fcm.googleapis.com.evil.example/abc",
+      "https://jmt17.google.com/otra-ruta",
+      "https://evil.example/fcm/send/abc",
       "https://fcm.googleapis.com:8443/fcm/send/abc",
       "https://user:pass@fcm.googleapis.com/fcm/send/abc",
       "https://interno.example/push",

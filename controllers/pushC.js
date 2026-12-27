@@ -14,6 +14,9 @@ const HOSTS_PUSH = [
   "updates.push.services.mozilla.com",
   "web.push.apple.com",
 ];
+// Chrome reparte las suscripciones entre hosts regionales de FCM del tipo
+// jmt17.google.com/fcm/send/<token>.
+const HOST_FCM_REGIONAL = /^[a-z0-9-]+\.google\.com$/;
 
 const esEndpointPushValido = (valor) => {
   if (!textoNoVacio(valor)) return false;
@@ -26,7 +29,9 @@ const esEndpointPushValido = (valor) => {
   if (url.protocol !== "https:") return false;
   if (url.username || url.password || url.port) return false;
   const host = url.hostname.toLowerCase();
-  return HOSTS_PUSH.includes(host) || host.endsWith(".notify.windows.com");
+  if (host.endsWith(".notify.windows.com")) return true;
+  if (HOSTS_PUSH.includes(host)) return true;
+  return HOST_FCM_REGIONAL.test(host) && url.pathname.startsWith("/fcm/send/");
 };
 
 const leerSuscripcion = (body) => {

@@ -117,7 +117,7 @@ describe("ArbitroNivelModel", () => {
 
   it("upsertPerfil escribe sólo los campos de perfil, nunca categoria/rango", async () => {
     const res = await ArbitroNivelModel.upsertPerfil(9, {
-      especialidad: "P",
+      especialidad: "IV",
       fecha_inicio: "2026-01-15",
       categoria: "N",
       rango: "A",
@@ -129,7 +129,7 @@ describe("ArbitroNivelModel", () => {
     expect(sql).toContain("ON DUPLICATE KEY UPDATE especialidad = VALUES(especialidad)");
     expect(sql).not.toContain("categoria");
     expect(sql).not.toContain("rango");
-    expect(params).toEqual([9, "P", "2026-01-15"]);
+    expect(params).toEqual([9, "IV", "2026-01-15"]);
   });
 
   it("upsertPerfil sin campos no toca la base", async () => {

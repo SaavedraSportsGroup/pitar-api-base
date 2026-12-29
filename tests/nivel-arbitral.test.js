@@ -52,7 +52,7 @@ const FILA_NIVEL = {
   id_empleado: 9,
   categoria: "N",
   rango: "B",
-  especialidad: "P",
+  especialidad: "IV",
   fecha_inicio: "2026-01-15",
   fecha_ultimo_curso: "2026-11-20",
   fecha_registro: "2026-12-30 10:00:00",
@@ -95,8 +95,8 @@ beforeEach(() => {
   parametros.getTablasCodigos.mockImplementation((tabla) => {
     if (tabla === "ARBITROS_ESPECIALIDAD") {
       return Promise.resolve([
-        { codigo: "P", descripcion: "Principal" },
-        { codigo: "B", descripcion: "Base" },
+        { codigo: "IV", descripcion: "Voleibol Piso" },
+        { codigo: "BV", descripcion: "Voleibol Playa" },
       ]);
     }
     if (tabla === "ARBITROS_CATEGORIA") return Promise.resolve(CATEGORIAS);
@@ -132,7 +132,7 @@ describe("GET /api/empleados/:id/nivel", () => {
         id_empleado: 9,
         categoria: "N",
         rango: "B",
-        especialidad: "P",
+        especialidad: "IV",
         fecha_inicio: "2026-01-15",
         fecha_ultimo_curso: "2026-11-20",
         fecha_registro: "2026-12-30 10:00:00",
@@ -182,14 +182,14 @@ describe("PATCH /api/empleados/:id/nivel", () => {
       .patch("/api/empleados/9/nivel")
       .set("Authorization", `Bearer ${token}`)
       .send({
-        especialidad: "B",
+        especialidad: "BV",
         fecha_inicio: "2026-02-01",
         fecha_ultimo_curso: "2026-12-01",
       });
 
     expect(res.status).toBe(200);
     expect(nivel.upsertPerfil).toHaveBeenCalledWith(9, {
-      especialidad: "B",
+      especialidad: "BV",
       fecha_inicio: "2026-02-01",
       fecha_ultimo_curso: "2026-12-01",
     });

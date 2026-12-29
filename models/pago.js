@@ -26,6 +26,7 @@ const TARIFA_SELECT = `
   ,   af.codigo         AS funcionCodigo
   ,   af.nombre         AS funcionNombre
   ,   t.nivel           AS nivel
+  ,   t.anio            AS anio
   ,   t.valor           AS valor
   FROM tarifas_pago t
   JOIN arbitros_funciones af ON af.id = t.id_funcion
@@ -92,12 +93,14 @@ export const componerCategorias = (categorias, niveles) => {
 // alone when it has no levels (I, L), and '' for ORGANIZACION functions or when
 // the datum is missing. This expression is the single source used by the pending
 // list, both tariff joins and the report; the CASE is never duplicated.
+// Un árbitro sin nivel (sin fila en arbitros_nivel, o sin categoría/rango con
+// el que componer la clave) cobra como Local ('L').
 const NIVEL_SQL = `
     CASE
       WHEN af.ambito <> 'PARTIDO' THEN ''
-      WHEN an.categoria IS NULL THEN ''
+      WHEN an.categoria IS NULL THEN 'L'
       WHEN an.categoria IN ('I', 'L') THEN an.categoria
-      WHEN an.rango IS NULL THEN ''
+      WHEN an.rango IS NULL THEN 'L'
       ELSE CONCAT(an.categoria, '-', IF(LEFT(an.rango, 1) = an.categoria, SUBSTRING(an.rango, 2), an.rango))
     END
 `;
@@ -141,10 +144,19 @@ const PENDIENTE_SELECT = `
     ON tc.id_campeonato = pa.id_campeonato
    AND tc.id_funcion = pa.id_funcion
    AND tc.nivel = ${NIVEL_SQL}
+   AND tc.anio = 0
   LEFT JOIN tarifas_pago tg
     ON tg.id_campeonato = 0
    AND tg.id_funcion = pa.id_funcion
    AND tg.nivel = ${NIVEL_SQL}
+   AND tg.anio = (
+     SELECT MAX(t2.anio)
+       FROM tarifas_pago t2
+      WHERE t2.id_campeonato = 0
+        AND t2.id_funcion = pa.id_funcion
+        AND t2.nivel = ${NIVEL_SQL}
+        AND t2.anio <= YEAR(c.Finicio)
+   )
   WHERE p.Estado = 'Jugado'
     AND pa.id_arbitro_act IS NOT NULL
     AND pg.id IS NULL
@@ -190,11 +202,13 @@ const ACTUACION_SELECT = `
   ,   pa.id_funcion                           AS idFuncion
   ,   af.codigo                               AS funcionCodigo
   ,   ${NIVEL_SQL}                            AS nivel
+  ,   YEAR(c.Finicio)                         AS anioCampeonato
   ,   DATE_FORMAT(p.Fecha, '%Y-%m-%d')        AS fechaPartido
   ,   p.Estado                                AS estadoPartido
   ,   pg.estado                               AS pagoEstado
   FROM partidos_arbitros pa
   JOIN arbitros_funciones af ON af.id = pa.id_funcion
+  LEFT JOIN bdsiscamp.campeonatos c ON c.IdCamp = pa.id_campeonato
   LEFT JOIN bdsiscamp.v_partidos p
     ON p.IdCamp = pa.id_campeonato
    AND p.Codigo = pa.codigo_partido
@@ -230,7 +244,7 @@ export class PagoModel {
   static async listarTarifas() {
     const [funciones] = await db.pitar.query(`${FUNCION_SELECT} ORDER BY af.orden`);
     const [rows] = await db.pitar.query(
-      `${TARIFA_SELECT} ORDER BY af.codigo, t.id_campeonato, t.nivel`,
+      `${TARIFA_SELECT} ORDER BY af.codigo, t.id_campeonato, t.nivel, t.anio`,
     );
     return {
       funciones,
@@ -267,19 +281,19 @@ export class PagoModel {
     return rows[0]?.ambito ?? null;
   }
 
-  // S1: upsert on the (id_campeonato, id_funcion, nivel) unique key. A tariff is
-  // overwritten, never duplicated and never deleted. The row is re-read so the
-  // response always carries what the database actually stores.
-  static async guardarTarifa({ idCampeonato, idFuncion, nivel, valor }) {
+  // S1: upsert on the (id_campeonato, id_funcion, nivel, anio) unique key. A
+  // tariff is overwritten, never duplicated and never deleted. The row is
+  // re-read so the response always carries what the database actually stores.
+  static async guardarTarifa({ idCampeonato, idFuncion, nivel, anio = 0, valor }) {
     await db.pitar.execute(
-      `INSERT INTO tarifas_pago (id_campeonato, id_funcion, nivel, valor)
-       VALUES (?, ?, ?, ?)
+      `INSERT INTO tarifas_pago (id_campeonato, id_funcion, nivel, anio, valor)
+       VALUES (?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE valor = VALUES(valor)`,
-      [idCampeonato, idFuncion, nivel, valor],
+      [idCampeonato, idFuncion, nivel, anio, valor],
     );
     const [rows] = await db.pitar.query(
-      `${TARIFA_SELECT} WHERE t.id_campeonato = ? AND t.id_funcion = ? AND t.nivel = ?`,
-      [idCampeonato, idFuncion, nivel],
+      `${TARIFA_SELECT} WHERE t.id_campeonato = ? AND t.id_funcion = ? AND t.nivel = ? AND t.anio = ?`,
+      [idCampeonato, idFuncion, nivel, anio],
     );
     return mapTarifa(rows[0]);
   }
@@ -366,16 +380,26 @@ export class PagoModel {
   // `id_campeonato = 0` default second, both for the SAME level. There is no
   // comodín: a different level never resolves with another level's tariff.
   // `null` means "sin tarifa".
-  static async resolverValor(idCampeonato, idFuncion, nivel) {
+  static async resolverValor(idCampeonato, idFuncion, nivel, anioCampeonato) {
     const [rows] = await db.pitar.query(
       `SELECT valor
          FROM tarifas_pago
         WHERE id_funcion = ?
           AND nivel = ?
-          AND id_campeonato IN (?, 0)
+          AND (
+            (id_campeonato = ? AND anio = 0)
+            OR (id_campeonato = 0 AND anio = (
+              SELECT MAX(t2.anio)
+                FROM tarifas_pago t2
+               WHERE t2.id_campeonato = 0
+                 AND t2.id_funcion = ?
+                 AND t2.nivel = ?
+                 AND t2.anio <= ?
+            ))
+          )
         ORDER BY CASE WHEN id_campeonato = 0 THEN 1 ELSE 0 END
         LIMIT 1`,
-      [idFuncion, nivel, idCampeonato],
+      [idFuncion, nivel, idCampeonato, idFuncion, nivel, anioCampeonato],
     );
     return numero(rows[0]?.valor ?? null);
   }
@@ -402,6 +426,7 @@ export class PagoModel {
       actuacion.idCampeonato,
       actuacion.idFuncion,
       actuacion.nivel,
+      actuacion.anioCampeonato,
     );
     if (valor == null) {
       throw new PagoError("SIN_TARIFA", {

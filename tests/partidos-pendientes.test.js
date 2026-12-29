@@ -279,6 +279,13 @@ describe("modelo — ventana [hora_inicio, hora_fin) de SISCAMP", () => {
     expect(consulta).not.toContain("Hora <= ?");
     expect(consulta).toContain("Estado = 'Programado'");
     expect(consulta).toContain("Activo = 'S'");
+    // Regresión: `IdCamp` y `Lugar` existen en v_partidos y en campeonatos;
+    // toda la proyección tiene que ir calificada con el alias de la vista.
+    expect(consulta).toContain("v.IdCamp AS id_campeonato");
+    expect(consulta).toContain("v.Lugar AS lugar");
+    expect(consulta).toMatch(/FROM v_partidos v JOIN campeonatos c ON c\.IdCamp = v\.IdCamp/);
+    expect(consulta).not.toMatch(/(^|\s)IdCamp AS id_campeonato/);
+    expect(consulta).not.toMatch(/(^|\s)Lugar AS lugar/);
   });
 });
 
@@ -297,20 +304,20 @@ describe("PRESERVE — consulta de partidos de un campeonato", () => {
     const consulta = sql.replace(/\s+/g, " ").trim();
     expect(params).toEqual([26]);
     expect(consulta).toContain(
-      "FROM v_partidos WHERE IdCamp = ? AND Estado = 'Programado' ORDER BY Numero ASC",
+      "FROM v_partidos v WHERE v.IdCamp = ? AND v.Estado = 'Programado' ORDER BY v.Numero ASC",
     );
     for (const columna of [
-      "IdCamp AS id_campeonato",
-      "Codigo AS codigo",
-      "Numero AS numero",
-      "DATE_FORMAT(Fecha, '%Y-%m-%d') AS fecha",
-      "TIME_FORMAT(Hora, '%H:%i:%s') AS hora",
-      "Lugar AS lugar",
-      "Categoria AS categoria",
-      "Rama AS rama",
-      "equipo_1 AS equipo_1",
-      "equipo_2 AS equipo_2",
-      "Estado AS estado",
+      "v.IdCamp AS id_campeonato",
+      "v.Codigo AS codigo",
+      "v.Numero AS numero",
+      "DATE_FORMAT(v.Fecha, '%Y-%m-%d') AS fecha",
+      "TIME_FORMAT(v.Hora, '%H:%i:%s') AS hora",
+      "v.Lugar AS lugar",
+      "v.Categoria AS categoria",
+      "v.Rama AS rama",
+      "v.equipo_1 AS equipo_1",
+      "v.equipo_2 AS equipo_2",
+      "v.Estado AS estado",
     ]) {
       expect(consulta).toContain(columna);
     }

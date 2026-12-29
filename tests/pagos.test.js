@@ -77,6 +77,7 @@ const tarifa = (overrides = {}) => ({
   funcionCodigo: "R1",
   funcionNombre: "Primer árbitro",
   nivel: "N-A",
+  anio: 0,
   valor: 45000,
   ...overrides,
 });
@@ -261,7 +262,10 @@ describe("GET /api/pagos/tarifas", () => {
     const funciones = [funcion(), funcion({ idFuncion: 4, funcionCodigo: "L1", orden: 4 })];
     pagos.listarTarifas.mockResolvedValue({
       funciones,
-      tarifas: [tarifa({ idCampeonato: 0 }), tarifa({ idCampeonato: 26, valor: 60000 })],
+      tarifas: [
+        tarifa({ idCampeonato: 0, anio: 2026 }),
+        tarifa({ idCampeonato: 26, anio: 0, valor: 60000 }),
+      ],
       categorias: CATEGORIAS,
     });
     const token = entrar(ADM);
@@ -273,10 +277,29 @@ describe("GET /api/pagos/tarifas", () => {
     expect(res.status).toBe(200);
     expect(res.body.funciones).toEqual(funciones);
     expect(res.body.tarifas).toEqual([
-      tarifa({ idCampeonato: 0 }),
-      tarifa({ idCampeonato: 26, valor: 60000 }),
+      tarifa({ idCampeonato: 0, anio: 2026 }),
+      tarifa({ idCampeonato: 26, anio: 0, valor: 60000 }),
     ]);
     expect(typeof res.body.tarifas[1].valor).toBe("number");
+  });
+
+  it("publica el año de cada tarifa", async () => {
+    pagos.listarTarifas.mockResolvedValue({
+      funciones: [],
+      tarifas: [
+        tarifa({ idCampeonato: 0, anio: 2026 }),
+        tarifa({ idCampeonato: 26, anio: 0, valor: 60000 }),
+      ],
+      categorias: CATEGORIAS,
+    });
+    const token = entrar(CNT);
+
+    const res = await request(app)
+      .get("/api/pagos/tarifas")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.tarifas.map((t) => t.anio)).toEqual([2026, 0]);
   });
 
   it("devuelve el catálogo completo aunque todavía no haya ninguna tarifa", async () => {
@@ -317,12 +340,13 @@ describe("GET /api/pagos/tarifas", () => {
     pagos.listarTarifas.mockResolvedValue({
       funciones,
       tarifas: [
-        tarifa({ nivel: "N-A" }),
+        tarifa({ nivel: "N-A", anio: 2026 }),
         tarifa({
           idFuncion: 10,
           funcionCodigo: "DC",
           funcionNombre: "Director de campeonato",
           nivel: "",
+          anio: 2026,
           valor: 80000,
         }),
       ],
@@ -352,38 +376,51 @@ describe("GET /api/pagos/tarifas", () => {
 
 describe("PUT /api/pagos/tarifas", () => {
   it("guarda la tarifa por defecto cuando el campeonato se omite", async () => {
-    pagos.guardarTarifa.mockResolvedValue(tarifa({ idCampeonato: 0, valor: 45000 }));
+    pagos.guardarTarifa.mockResolvedValue(
+      tarifa({ idCampeonato: 0, anio: 2026, valor: 45000 }),
+    );
     const token = entrar(CNT);
 
     const res = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idFuncion: 1, nivel: "N-A", valor: 45000 });
+      .send({ idFuncion: 1, nivel: "N-A", anio: 2026, valor: 45000 });
 
     expect(res.status).toBe(201);
-    expect(res.body).toEqual(tarifa({ idCampeonato: 0, valor: 45000 }));
+    expect(res.body).toEqual(tarifa({ idCampeonato: 0, anio: 2026, valor: 45000 }));
     expect(pagos.guardarTarifa).toHaveBeenCalledWith({
       idCampeonato: 0,
       idFuncion: 1,
       nivel: "N-A",
+      anio: 2026,
       valor: 45000,
     });
   });
 
   it("guarda la tarifa de un campeonato concreto", async () => {
-    pagos.guardarTarifa.mockResolvedValue(tarifa({ idCampeonato: 26, valor: 60000 }));
+    pagos.guardarTarifa.mockResolvedValue(
+      tarifa({ idCampeonato: 26, anio: 0, valor: 60000 }),
+    );
     const token = entrar(ADM);
 
     const res = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idCampeonato: 26, idFuncion: 1, nivel: "N-A", valor: 60000 });
+      .send({
+        idCampeonato: 26,
+        idFuncion: 1,
+        nivel: "N-A",
+        anio: 2025,
+        valor: 60000,
+      });
 
     expect(res.status).toBe(201);
+    expect(res.body.anio).toBe(0);
     expect(pagos.guardarTarifa).toHaveBeenCalledWith({
       idCampeonato: 26,
       idFuncion: 1,
       nivel: "N-A",
+      anio: 0,
       valor: 60000,
     });
   });
@@ -397,6 +434,7 @@ describe("PUT /api/pagos/tarifas", () => {
         funcionCodigo: "DC",
         funcionNombre: "Director de campeonato",
         nivel: "",
+        anio: 2026,
         valor: 80000,
       }),
     );
@@ -405,13 +443,14 @@ describe("PUT /api/pagos/tarifas", () => {
     const res = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idFuncion: 10, valor: 80000 });
+      .send({ idFuncion: 10, anio: 2026, valor: 80000 });
 
     expect(res.status).toBe(201);
     expect(pagos.guardarTarifa).toHaveBeenCalledWith({
       idCampeonato: 0,
       idFuncion: 10,
       nivel: "",
+      anio: 2026,
       valor: 80000,
     });
   });
@@ -424,7 +463,7 @@ describe("PUT /api/pagos/tarifas", () => {
       const res = await request(app)
         .put("/api/pagos/tarifas")
         .set("Authorization", `Bearer ${token}`)
-        .send({ idFuncion: 1, nivel, valor: 45000 });
+        .send({ idFuncion: 1, nivel, anio: 2026, valor: 45000 });
 
       expect(res.status).toBe(400);
       expect(res.body).toEqual({
@@ -441,9 +480,9 @@ describe("PUT /api/pagos/tarifas", () => {
     const token = entrar(ADM);
 
     for (const body of [
-      { idFuncion: 1, valor: 45000 },
-      { idFuncion: 1, nivel: "", valor: 45000 },
-      { idFuncion: 1, nivel: null, valor: 45000 },
+      { idFuncion: 1, anio: 2026, valor: 45000 },
+      { idFuncion: 1, nivel: "", anio: 2026, valor: 45000 },
+      { idFuncion: 1, nivel: null, anio: 2026, valor: 45000 },
     ]) {
       const res = await request(app)
         .put("/api/pagos/tarifas")
@@ -466,12 +505,41 @@ describe("PUT /api/pagos/tarifas", () => {
     const res = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idFuncion: 10, nivel: "N-A", valor: 45000 });
+      .send({ idFuncion: 10, nivel: "N-A", anio: 2026, valor: 45000 });
 
     expect(res.status).toBe(400);
     expect(res.body).toEqual({
       message: "El nivel debe estar vacío para las funciones de organización.",
     });
+    expect(pagos.guardarTarifa).not.toHaveBeenCalled();
+  });
+
+  // S4: una tarifa por defecto exige un año entero entre 2000 y 2100.
+  it("responde 400 cuando falta el año o no es un entero entre 2000 y 2100", async () => {
+    const token = entrar(ADM);
+
+    for (const body of [
+      { idFuncion: 1, nivel: "N-A", valor: 45000 },
+      { idCampeonato: 0, idFuncion: 1, nivel: "N-A", valor: 45000, anio: null },
+      { idFuncion: 1, nivel: "N-A", valor: 45000, anio: "" },
+      { idFuncion: 1, nivel: "N-A", valor: 45000, anio: 1999 },
+      { idFuncion: 1, nivel: "N-A", valor: 45000, anio: 2101 },
+      { idFuncion: 1, nivel: "N-A", valor: 45000, anio: 2026.5 },
+      { idFuncion: 1, nivel: "N-A", valor: 45000, anio: "2026.5" },
+      { idFuncion: 1, nivel: "N-A", valor: 45000, anio: "abc" },
+      { idFuncion: 1, nivel: "N-A", valor: 45000, anio: true },
+    ]) {
+      const res = await request(app)
+        .put("/api/pagos/tarifas")
+        .set("Authorization", `Bearer ${token}`)
+        .send(body);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({
+        message: "El año debe ser un número entero entre 2000 y 2100.",
+      });
+    }
+    expect(pagos.funcionAmbito).not.toHaveBeenCalled();
     expect(pagos.guardarTarifa).not.toHaveBeenCalled();
   });
 
@@ -502,7 +570,7 @@ describe("PUT /api/pagos/tarifas", () => {
     const inexistente = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idFuncion: 99, valor: 45000 });
+      .send({ idFuncion: 99, anio: 2026, valor: 45000 });
 
     expect(inexistente.status).toBe(400);
     expect(inexistente.body).toEqual({ message: "Campeonato o función inválidos." });
@@ -516,7 +584,7 @@ describe("PUT /api/pagos/tarifas", () => {
       const res = await request(app)
         .put("/api/pagos/tarifas")
         .set("Authorization", `Bearer ${token}`)
-        .send({ idFuncion: 1, valor });
+        .send({ idFuncion: 1, anio: 2026, valor });
 
       expect(res.status).toBe(400);
       expect(res.body).toEqual({
@@ -528,16 +596,18 @@ describe("PUT /api/pagos/tarifas", () => {
 
   it("acepta un valor entero enviado como texto", async () => {
     const token = entrar(ADM);
-    pagos.guardarTarifa.mockResolvedValue(tarifa({ idCampeonato: 0, valor: 45000 }));
+    pagos.guardarTarifa.mockResolvedValue(
+      tarifa({ idCampeonato: 0, anio: 2026, valor: 45000 }),
+    );
 
     const res = await request(app)
       .put("/api/pagos/tarifas")
       .set("Authorization", `Bearer ${token}`)
-      .send({ idFuncion: 1, nivel: "N-A", valor: "45000" });
+      .send({ idFuncion: 1, nivel: "N-A", anio: 2026, valor: "45000" });
 
     expect(res.status).toBe(201);
     expect(pagos.guardarTarifa).toHaveBeenCalledWith(
-      expect.objectContaining({ valor: 45000, nivel: "N-A" }),
+      expect.objectContaining({ valor: 45000, nivel: "N-A", anio: 2026 }),
     );
   });
 });

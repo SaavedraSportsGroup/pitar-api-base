@@ -30,7 +30,7 @@ const createTransporter = (config) =>
 // Envía el correo de bienvenida con las credenciales temporales.
 // Nunca lanza: si el SMTP no está configurado o falla el envío, solo se registra
 // en consola para no interrumpir la creación del usuario.
-export const sendWelcomeEmail = async ({ to, username, password }) => {
+export const sendWelcomeEmail = async ({ to, nombre, username, password }) => {
   const config = getMailConfig();
 
   // Sin host ni usuario no es posible enviar: se advierte y se continúa.
@@ -47,12 +47,12 @@ export const sendWelcomeEmail = async ({ to, username, password }) => {
       to,
       subject: "Bienvenido a PITAR – Credenciales de acceso",
       html: `
-        <p>Hola ${username},</p>
+        <p>Hola ${nombre},</p>
         <p>Tu cuenta en PITAR ha sido creada correctamente.</p>
-        <p>
-          <strong>Usuario:</strong> ${username}<br />
-          <strong>Contraseña temporal:</strong> ${password}
-        </p>
+        <ul>
+          <li><strong>Usuario:</strong> ${username}</li>
+          <li><strong>Contraseña temporal:</strong> ${password}</li>
+        </ul>
         <p>
           Por seguridad, debes cambiar la contraseña en tu primer ingreso
           al sistema.

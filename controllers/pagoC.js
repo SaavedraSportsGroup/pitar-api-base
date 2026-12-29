@@ -136,6 +136,25 @@ export class PagoController {
           .json({ message: "Campeonato o función inválidos." });
       }
 
+      // S4: la tarifa por defecto (`id_campeonato = 0`) exige el año, que debe
+      // ser un entero entre 2000 y 2100; la de un campeonato lo ignora y se
+      // guarda siempre con `anio = 0`.
+      let anio = 0;
+      if (idCampeonato === 0) {
+        anio = Number(req.body?.anio);
+        if (
+          req.body?.anio == null ||
+          req.body?.anio === "" ||
+          !Number.isInteger(anio) ||
+          anio < 2000 ||
+          anio > 2100
+        ) {
+          return res.status(400).json({
+            message: "El año debe ser un número entero entre 2000 y 2100.",
+          });
+        }
+      }
+
       const valor = valorTarifa(req.body?.valor);
       if (valor == null) {
         return res.status(400).json({
@@ -184,6 +203,7 @@ export class PagoController {
             idCampeonato,
             idFuncion,
             nivel,
+            anio,
             valor,
           }),
         );

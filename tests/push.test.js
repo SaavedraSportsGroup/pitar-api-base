@@ -65,9 +65,10 @@ afterEach(() => {
 });
 
 describe("auth de /api/push", () => {
-  it("rechaza sin token en los tres endpoints", async () => {
+  it("rechaza sin token en los cuatro endpoints", async () => {
     const casos = [
       request(app).get("/api/push/clave-publica"),
+      request(app).get("/api/push/suscripciones"),
       request(app).post("/api/push/suscripciones").send(SUSCRIPCION),
       request(app).delete("/api/push/suscripciones").send({ endpoint: SUSCRIPCION.endpoint }),
     ];
@@ -78,6 +79,55 @@ describe("auth de /api/push", () => {
     }
     expect(suscripciones.upsert).not.toHaveBeenCalled();
     expect(suscripciones.eliminar).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/push/suscripciones", () => {
+  it("informa suscrito y los endpoints cuando el empleado tiene filas", async () => {
+    const token = entrar(ARB);
+    suscripciones.listarPorEmpleado.mockResolvedValue([
+      { endpoint: SUSCRIPCION.endpoint },
+      { endpoint: "https://fcm.googleapis.com/fcm/send/otro" },
+    ]);
+
+    const res = await conToken("get", "/api/push/suscripciones", token);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      suscrito: true,
+      endpoints: [SUSCRIPCION.endpoint, "https://fcm.googleapis.com/fcm/send/otro"],
+    });
+    expect(suscripciones.listarPorEmpleado).toHaveBeenCalledWith(ARB.id_empleado);
+  });
+
+  it("informa no suscrito cuando el empleado no tiene filas", async () => {
+    const token = entrar(ARB);
+    suscripciones.listarPorEmpleado.mockResolvedValue([]);
+
+    const res = await conToken("get", "/api/push/suscripciones", token);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ suscrito: false, endpoints: [] });
+  });
+
+  it("un usuario sin empleado asociado recibe suscrito false sin consultar el modelo", async () => {
+    const token = entrar(ADM);
+
+    const res = await conToken("get", "/api/push/suscripciones", token);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ suscrito: false, endpoints: [] });
+    expect(suscripciones.listarPorEmpleado).not.toHaveBeenCalled();
+  });
+
+  it("responde 500 cuando el modelo falla", async () => {
+    const token = entrar(ARB);
+    suscripciones.listarPorEmpleado.mockRejectedValue(new Error("boom"));
+
+    const res = await conToken("get", "/api/push/suscripciones", token);
+
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ message: "Error interno del servidor" });
   });
 });
 

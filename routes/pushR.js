@@ -7,6 +7,7 @@ import { AuthMiddleware } from "../middlewares/authM.js";
 const pushRouter = Router();
 
 pushRouter.get("/clave-publica", AuthMiddleware, PushController.clavePublica);
+pushRouter.get("/suscripciones", AuthMiddleware, PushController.listar);
 pushRouter.post("/suscripciones", AuthMiddleware, PushController.suscribir);
 pushRouter.delete("/suscripciones", AuthMiddleware, PushController.eliminar);
 

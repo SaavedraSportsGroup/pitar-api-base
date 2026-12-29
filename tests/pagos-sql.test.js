@@ -29,6 +29,7 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
   let idEmpleado;
   let idPartidosArbitro;
   let idPago;
+  let anioCampeonato;
 
   const clavesTarifa = [
     { id_campeonato: 0, id_funcion: 0 },
@@ -67,6 +68,15 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
     if (!jugado) throw new Error("No hay ningún partido 'Jugado' en SISCAMP.");
     partido = jugado;
 
+    const [[campeonato]] = await db.pitar.query(
+      "SELECT YEAR(Finicio) AS anio FROM bdsiscamp.campeonatos WHERE IdCamp = ?",
+      [partido.idCampeonato],
+    );
+    if (campeonato?.anio == null) {
+      throw new Error("El campeonato del partido jugado no tiene Finicio en SISCAMP.");
+    }
+    anioCampeonato = Number(campeonato.anio);
+
     const [[funcion]] = await db.pitar.query(
       "SELECT id FROM arbitros_funciones WHERE ambito = 'PARTIDO' ORDER BY orden LIMIT 1",
     );
@@ -104,13 +114,15 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
     await PagoModel.guardarTarifa({
       idCampeonato: 0,
       idFuncion,
-      nivel: "",
+      nivel: "L",
+      anio: anioCampeonato,
       valor: 100000,
     });
     await PagoModel.guardarTarifa({
       idCampeonato: partido.idCampeonato,
       idFuncion,
-      nivel: "",
+      nivel: "L",
+      anio: 0,
       valor: 120000,
     });
 
@@ -133,6 +145,55 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
 
     expect(fila.valor).toBe(100000);
     expect(fila.origenTarifa).toBe("DEFECTO");
+  });
+
+  it("una tarifa por defecto de un año futuro no cambia el valor del campeonato existente", async () => {
+    await PagoModel.guardarTarifa({
+      idCampeonato: 0,
+      idFuncion,
+      nivel: "L",
+      anio: anioCampeonato + 1,
+      valor: 999000,
+    });
+
+    const filas = await pendientes();
+    const fila = filas.find((f) => f.idPartidosArbitro === idPartidosArbitro);
+
+    expect(fila.valor).toBe(100000);
+    expect(fila.origenTarifa).toBe("DEFECTO");
+    expect(
+      await PagoModel.resolverValor(partido.idCampeonato, idFuncion, "L", anioCampeonato),
+    ).toBe(100000);
+  });
+
+  it("hereda la tarifa por defecto del mayor año anterior cuando falta el del campeonato", async () => {
+    await db.pitar.execute(
+      "DELETE FROM tarifas_pago WHERE id_campeonato = 0 AND id_funcion = ? AND nivel = 'L' AND anio = ?",
+      [idFuncion, anioCampeonato],
+    );
+    await PagoModel.guardarTarifa({
+      idCampeonato: 0,
+      idFuncion,
+      nivel: "L",
+      anio: anioCampeonato - 2,
+      valor: 50000,
+    });
+    await PagoModel.guardarTarifa({
+      idCampeonato: 0,
+      idFuncion,
+      nivel: "L",
+      anio: anioCampeonato - 1,
+      valor: 70000,
+    });
+
+    const filas = await pendientes();
+    const fila = filas.find((f) => f.idPartidosArbitro === idPartidosArbitro);
+
+    expect(fila.valor).toBe(70000);
+    expect(fila.origenTarifa).toBe("DEFECTO");
+    expect(
+      await PagoModel.resolverValor(partido.idCampeonato, idFuncion, "L", anioCampeonato),
+    ).toBe(70000);
   });
 
   it("una actuación ya pagada sale de pendientes y queda en el reporte", async () => {
@@ -159,26 +220,68 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
     await PagoModel.guardarTarifa({
       idCampeonato: 0,
       idFuncion,
-      nivel: "",
+      nivel: "L",
+      anio: anioCampeonato,
       valor: 155000,
     });
     await PagoModel.guardarTarifa({
       idCampeonato: 0,
       idFuncion,
-      nivel: "",
+      nivel: "L",
+      anio: anioCampeonato,
       valor: 160000,
     });
 
     const [[cuenta]] = await db.pitar.query(
-      "SELECT COUNT(*) n FROM tarifas_pago WHERE id_campeonato = 0 AND id_funcion = ? AND nivel = ''",
-      [idFuncion],
+      "SELECT COUNT(*) n FROM tarifas_pago WHERE id_campeonato = 0 AND id_funcion = ? AND nivel = 'L' AND anio = ?",
+      [idFuncion, anioCampeonato],
     );
     expect(cuenta.n).toBe(1);
 
     const { tarifas } = await PagoModel.listarTarifas();
     const guardada = tarifas.find(
-      (t) => t.idCampeonato === 0 && t.idFuncion === idFuncion && t.nivel === "",
+      (t) =>
+        t.idCampeonato === 0 &&
+        t.idFuncion === idFuncion &&
+        t.nivel === "L" &&
+        t.anio === anioCampeonato,
     );
     expect(guardada.valor).toBe(160000);
+  });
+
+  it("otro año de la tarifa por defecto crea una fila nueva", async () => {
+    await db.pitar.execute(
+      "DELETE FROM tarifas_pago WHERE id_campeonato = 0 AND id_funcion = ? AND nivel = 'L'",
+      [idFuncion],
+    );
+    await PagoModel.guardarTarifa({
+      idCampeonato: 0,
+      idFuncion,
+      nivel: "L",
+      anio: anioCampeonato,
+      valor: 100000,
+    });
+    await PagoModel.guardarTarifa({
+      idCampeonato: 0,
+      idFuncion,
+      nivel: "L",
+      anio: anioCampeonato + 1,
+      valor: 120000,
+    });
+
+    const [[cuenta]] = await db.pitar.query(
+      "SELECT COUNT(*) n FROM tarifas_pago WHERE id_campeonato = 0 AND id_funcion = ? AND nivel = 'L'",
+      [idFuncion],
+    );
+    expect(cuenta.n).toBe(2);
+
+    const { tarifas } = await PagoModel.listarTarifas();
+    const filas = tarifas.filter(
+      (t) =>
+        t.idCampeonato === 0 && t.idFuncion === idFuncion && t.nivel === "L",
+    );
+    expect(filas).toHaveLength(2);
+    expect(filas.find((t) => t.anio === anioCampeonato)?.valor).toBe(100000);
+    expect(filas.find((t) => t.anio === anioCampeonato + 1)?.valor).toBe(120000);
   });
 });

@@ -19,23 +19,25 @@ const BASE_CAMPEONATOS = `
 
 // Column list shared by every match query, so a new query only has to add its
 // own extra columns (campeonato name, ...) instead of repeating the projection.
+// Las columnas van calificadas con el alias `v` de la vista: con un JOIN a
+// campeonatos, `IdCamp` y `Lugar` existen en las dos tablas y quedan ambiguas.
 const CAMPOS_PARTIDOS = `
-      IdCamp                                  AS id_campeonato
-  ,   Codigo                                  AS codigo
-  ,   Numero                                  AS numero
-  ,   DATE_FORMAT(Fecha, '%Y-%m-%d')          AS fecha
-  ,   TIME_FORMAT(Hora,  '%H:%i:%s')          AS hora
-  ,   Lugar                                   AS lugar
-  ,   Categoria                               AS categoria
-  ,   Rama                                    AS rama
-  ,   equipo_1                                AS equipo_1
-  ,   equipo_2                                AS equipo_2
-  ,   Estado                                  AS estado
+      v.IdCamp                                AS id_campeonato
+  ,   v.Codigo                                AS codigo
+  ,   v.Numero                                AS numero
+  ,   DATE_FORMAT(v.Fecha, '%Y-%m-%d')        AS fecha
+  ,   TIME_FORMAT(v.Hora,  '%H:%i:%s')        AS hora
+  ,   v.Lugar                                 AS lugar
+  ,   v.Categoria                             AS categoria
+  ,   v.Rama                                  AS rama
+  ,   v.equipo_1                              AS equipo_1
+  ,   v.equipo_2                              AS equipo_2
+  ,   v.Estado                                AS estado
 `;
 
 const BASE_PARTIDOS = `
   SELECT ${CAMPOS_PARTIDOS}
-  FROM v_partidos
+  FROM v_partidos v
 `;
 
 export class CampeonatoModel {
@@ -54,7 +56,7 @@ export class CampeonatoModel {
   // Jugado/Cancelado/Pendiente are never returned by this endpoint.
   static async partidosDe(idCampeonato) {
     const [rows] = await db.siscamp.query(
-      `${BASE_PARTIDOS} WHERE IdCamp = ? AND Estado = 'Programado' ORDER BY Numero ASC`,
+      `${BASE_PARTIDOS} WHERE v.IdCamp = ? AND v.Estado = 'Programado' ORDER BY v.Numero ASC`,
       [idCampeonato],
     );
     return rows;
@@ -71,12 +73,12 @@ export class CampeonatoModel {
       `SELECT
           ${CAMPOS_PARTIDOS}
       ,   c.Nomcamp                             AS campeonato
-       FROM v_partidos
-       JOIN campeonatos c ON c.IdCamp = v_partidos.IdCamp AND c.Activo = 'S'
-       WHERE Fecha = ?
-         AND Hora >= ?
-         AND Hora < ?
-         AND Estado = 'Programado'`,
+       FROM v_partidos v
+       JOIN campeonatos c ON c.IdCamp = v.IdCamp AND c.Activo = 'S'
+       WHERE v.Fecha = ?
+         AND v.Hora >= ?
+         AND v.Hora < ?
+         AND v.Estado = 'Programado'`,
       [fecha, horaInicio, horaFin],
     );
     return rows;

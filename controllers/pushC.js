@@ -62,6 +62,32 @@ export class PushController {
     return res.status(200).json({ publicKey: config.publicKey });
   };
 
+  // GET /api/push/suscripciones
+  // Estado del empleado de la sesión en la tabla de suscripciones: la campanita
+  // lo usa para mostrar Desactivar aunque el navegador todavía no haya
+  // recuperado su service worker tras recargar. Devuelve también los endpoints
+  // para poder borrar las filas cuando el dispositivo no tiene suscripción local.
+  static listar = async (req, res) => {
+    try {
+      const idEmpleado = idEmpleadoDe(req);
+      if (!idEmpleado) {
+        return res.status(200).json({ suscrito: false, endpoints: [] });
+      }
+
+      const filas = await PushSuscripcionModel.listarPorEmpleado(idEmpleado);
+      const endpoints = (Array.isArray(filas) ? filas : [])
+        .map((fila) => fila.endpoint)
+        .filter(Boolean);
+      return res.status(200).json({
+        suscrito: endpoints.length > 0,
+        endpoints,
+      });
+    } catch (error) {
+      console.log("Error al listar suscripciones push.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
+
   // POST /api/push/suscripciones
   static suscribir = async (req, res) => {
     try {

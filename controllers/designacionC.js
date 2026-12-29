@@ -17,6 +17,14 @@ const ESTADOS_CONFIRMACION = Object.freeze(["Pendiente", "Confirmado"]);
 
 const DENY_MESSAGE = "No tiene permisos para realizar esta acción";
 
+// Un partido ya cumplió su fecha y hora cuando ese instante local ya pasó (o es
+// ahora): desde ese momento no se asignan ni se cambian designaciones.
+const partidoCumplido = (partido) => {
+  if (!partido?.fecha || !partido?.hora) return false;
+  const cuando = new Date(`${partido.fecha}T${partido.hora}`);
+  return !Number.isNaN(cuando.getTime()) && cuando.getTime() <= Date.now();
+};
+
 // Validates and normalizes the (campeonato, partido) key from the URL. Returns
 // `{ error, message }` when invalid, or `{ idCampeonato, codigoPartido }`.
 const getPartidoCtx = (req) => {
@@ -316,12 +324,31 @@ export class DesignacionController {  // GET /api/campeonatos/:id/partidos/:codi
         return res.status(400).json({ message: "Función no encontrada" });
       }
 
+      const partidoDesignacion = await DesignacionModel.datosPartido(ctx);
+      if (partidoCumplido(partidoDesignacion)) {
+        return res.status(409).json({
+          message:
+            "El partido ya cumplió su fecha y hora; no se pueden asignar árbitros.",
+        });
+      }
+
       const msgDes = await errorArbitroDesignado(id_arbitro_des, ctx);
       if (msgDes) return res.status(400).json({ message: msgDes });
 
       if (id_arbitro_act !== undefined && id_arbitro_act !== null) {
         const msgAct = await errorArbitro(id_arbitro_act);
         if (msgAct) return res.status(400).json({ message: msgAct });
+      }
+
+      const yaAsignado =
+        await DesignacionModel.existeAsignacionDeEmpleadoEnPartido({
+          ...ctx,
+          idEmpleado: Number(id_arbitro_des),
+        });
+      if (yaAsignado) {
+        return res.status(409).json({
+          message: "El árbitro ya tiene una asignación en este partido.",
+        });
       }
 
       const yaExiste = await DesignacionModel.getPorFuncion({
@@ -383,6 +410,17 @@ export class DesignacionController {  // GET /api/campeonatos/:id/partidos/:codi
         const msg = await errorArbitroDesignado(id_arbitro_des, ctx);
         if (msg) return res.status(400).json({ message: msg });
         campos.id_arbitro_des = Number(id_arbitro_des);
+        const duplicado =
+          await DesignacionModel.existeAsignacionDeEmpleadoEnPartido({
+            ...ctx,
+            idEmpleado: campos.id_arbitro_des,
+            excluirId: actual.id,
+          });
+        if (duplicado) {
+          return res.status(409).json({
+            message: "El árbitro ya tiene una asignación en este partido.",
+          });
+        }
       }
       if (id_arbitro_act !== undefined) {
         if (id_arbitro_act === null) {
@@ -443,6 +481,83 @@ export class DesignacionController {  // GET /api/campeonatos/:id/partidos/:codi
       return res.json({ message: "Designación eliminada exitosamente" });
     } catch (error) {
       console.log("Error al eliminar designación.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
+
+  // PATCH /api/designaciones/:id/funcion
+  // Body: { id_funcion }
+  // Mueve la asignación del árbitro a otra función del mismo partido. Sólo
+  // antes de que el partido cumpla su fecha y hora, y sólo si la función
+  // destino no está cubierta por otro árbitro.
+  static cambiarFuncion = async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (invalidId(id)) {
+        return res.status(400).json({ message: "id de designación inválido" });
+      }
+
+      const { id_funcion } = req.body ?? {};
+      if (invalidId(id_funcion)) {
+        return res.status(400).json({
+          message:
+            "id_funcion es obligatorio y debe ser un entero positivo",
+        });
+      }
+
+      const fila = await DesignacionModel.getById(id);
+      if (!fila) {
+        return res.status(404).json({ message: "Designación no encontrada" });
+      }
+
+      const partido = await DesignacionModel.datosPartido({
+        idCampeonato: fila.id_campeonato,
+        codigoPartido: fila.codigo_partido,
+      });
+      if (!partido) {
+        return res
+          .status(400)
+          .json({ message: "No se pudo leer la fecha/hora del partido" });
+      }
+      if (partidoCumplido(partido)) {
+        return res.status(409).json({
+          message:
+            "El partido ya cumplió su fecha y hora; no se puede cambiar la asignación.",
+        });
+      }
+
+      const idFuncion = Number(id_funcion);
+      const funcionOk = await DesignacionModel.funcionExiste(idFuncion);
+      if (!funcionOk) {
+        return res.status(400).json({ message: "Función no encontrada" });
+      }
+
+      const ocupada = await DesignacionModel.getPorFuncion({
+        idCampeonato: fila.id_campeonato,
+        codigoPartido: fila.codigo_partido,
+        idFuncion,
+      });
+      if (ocupada) {
+        return res.status(409).json({
+          message: "Ya existe una designación para esta función en el partido",
+        });
+      }
+
+      const actualizada = await DesignacionModel.cambiarFuncion({
+        id,
+        idFuncion,
+      });
+
+      notificarDesignacion(actualizada, "designacion_cambiada");
+
+      return res.json(actualizada);
+    } catch (error) {
+      if (error?.errno === 1062) {
+        return res.status(409).json({
+          message: "Ya existe una designación para esta función en el partido",
+        });
+      }
+      console.log("Error al cambiar la función de la designación.", error);
       return res.status(500).json({ message: "Error interno del servidor" });
     }
   };

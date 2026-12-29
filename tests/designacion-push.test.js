@@ -23,6 +23,8 @@ const { designaciones, campeonatos, notificaciones, usuarios, mail, push } =
       franjaCubiertaPorDesignacion: vi.fn(),
       getById: vi.fn(),
       setConfirmacion: vi.fn(),
+      existeAsignacionDeEmpleadoEnPartido: vi.fn(),
+      cambiarFuncion: vi.fn(),
     },
     campeonatos: { partidoProgramadoExiste: vi.fn(), partidoExiste: vi.fn() },
     notificaciones: { create: vi.fn() },
@@ -50,7 +52,7 @@ const ADM = { id: 1, username: "admin", id_empleado: null, activo: 1, roles: ["A
 const ARB = { id: 5, username: "JHCÁ893", id_empleado: 9, activo: 1, roles: ["ARB"] };
 
 const PARTIDO = {
-  fecha: "2026-12-05",
+  fecha: "2099-12-05",
   hora: "08:00:00",
   lugar: "Coliseo El Salitre",
   equipo_1: "Bogotá A",
@@ -92,6 +94,7 @@ beforeEach(() => {
   designaciones.arbitroDisponibleParaPartido.mockResolvedValue(true);
   designaciones.datosPartido.mockResolvedValue(PARTIDO);
   designaciones.getPorFuncion.mockResolvedValue(null);
+  designaciones.existeAsignacionDeEmpleadoEnPartido.mockResolvedValue(false);
   designaciones.create.mockResolvedValue(FILA);
   designaciones.franjaQueCubre.mockResolvedValue(null);
   designaciones.getById.mockResolvedValue(FILA);
@@ -123,7 +126,7 @@ describe("disparo de push al crear notificaciones", () => {
       id: 42,
       titulo: "Nueva designación",
       mensaje:
-        "Te designaron como R1 (Primer árbitro) para el partido MAYM42 del 05/12/2026 08:00 en Coliseo El Salitre.",
+        "Te designaron como R1 (Primer árbitro) para el partido MAYM42 del 05/12/2099 08:00 en Coliseo El Salitre.",
     });
     expect(mail.sendDesignacionEmail).toHaveBeenCalledTimes(1);
   });
@@ -147,7 +150,7 @@ describe("disparo de push al crear notificaciones", () => {
       id: 43,
       titulo: "Designación actualizada",
       mensaje:
-        "Ahora arbitrás como R1 (Primer árbitro) el partido MAYM42 del 05/12/2026 08:00 en Coliseo El Salitre.",
+        "Ahora arbitrás como R1 (Primer árbitro) el partido MAYM42 del 05/12/2099 08:00 en Coliseo El Salitre.",
     });
   });
 
@@ -172,7 +175,7 @@ describe("disparo de push al crear notificaciones", () => {
     expect(notificaciones.create).toHaveBeenCalledTimes(2);
     expect(push.sendPushToEmployee).toHaveBeenCalledTimes(2);
     const mensaje =
-      "Jhon Fredy Cárdenas Pérez confirmó el partido MAYM42 del 05/12/2026 como R1 (Primer árbitro).";
+      "Jhon Fredy Cárdenas Pérez confirmó el partido MAYM42 del 05/12/2099 como R1 (Primer árbitro).";
     expect(push.sendPushToEmployee).toHaveBeenCalledWith({
       idEmpleado: 1,
       id: 50,

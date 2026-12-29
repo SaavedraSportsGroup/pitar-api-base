@@ -155,6 +155,10 @@ describe("GET /api/parametros (comportamiento previo)", () => {
     expect(res.status).toBe(200);
     expect(res.body.roles).toEqual([{ id: 1, codigo: "ADM" }]);
     expect(res.body.generos).toEqual([{ tabla: "GENEROS", codigo: "X" }]);
-    expect(Object.keys(res.body)).toHaveLength(10);
+    // Diez catálogos previos + `nivelesArbitro` (opciones del dropdown
+    // nivel-rango derivadas de ARBITROS_CATEGORIA/ARBITROS_NIVEL).
+    expect(Object.keys(res.body)).toHaveLength(11);
+    expect(res.body).toHaveProperty("nivelesArbitro");
+    expect(Array.isArray(res.body.nivelesArbitro)).toBe(true);
   });
 });

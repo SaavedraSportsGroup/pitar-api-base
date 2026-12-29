@@ -45,6 +45,7 @@ describe("alta de usuario: correo de bienvenida", () => {
           documento: "123",
           email: "juan@ejemplo.test",
           roles: ["ARB"],
+          nivel: { categoria: "N", rango: "A" },
         },
       },
       res,
@@ -57,5 +58,76 @@ describe("alta de usuario: correo de bienvenida", () => {
       username: "JUPE123",
       password: "Temporal1",
     });
+  });
+});
+
+describe("alta de usuario: nivel-rango del árbitro", () => {
+  const base = {
+    nombres: "Juan",
+    apellidos: "Pérez",
+    tipoDocumento: "CC",
+    documento: "123",
+    email: "juan@ejemplo.test",
+  };
+
+  it("exige nivel-rango cuando el alta incluye el rol ARB", async () => {
+    const res = respuesta();
+
+    await UsuarioController.create(
+      { body: { ...base, roles: ["ARB"] } },
+      res,
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({
+      message: "El nivel-rango es obligatorio para árbitros",
+    });
+    expect(usuarioModel.create).not.toHaveBeenCalled();
+  });
+
+  it("rechaza un combo de nivel inexistente (D-A)", async () => {
+    const res = respuesta();
+
+    await UsuarioController.create(
+      { body: { ...base, roles: ["ARB"], nivel: { categoria: "D", rango: "A" } } },
+      res,
+    );
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({ message: "Nivel-rango inválido" });
+    expect(usuarioModel.create).not.toHaveBeenCalled();
+  });
+
+  it("pasa el nivel normalizado al modelo cuando el usuario es árbitro", async () => {
+    const res = respuesta();
+
+    await UsuarioController.create(
+      { body: { ...base, roles: ["ARB"], nivel: { categoria: "d", rango: "d1" } } },
+      res,
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(usuarioModel.create.mock.calls[0].slice(6)).toEqual([
+      { categoria: "D", rango: "D1" },
+      null,
+    ]);
+  });
+
+  it("no pide ni escribe nivel cuando el alta no tiene rol ARB (S7)", async () => {
+    const res = respuesta();
+
+    await UsuarioController.create(
+      {
+        body: {
+          ...base,
+          roles: ["ADM"],
+          nivel: { categoria: "N", rango: "A" },
+        },
+      },
+      res,
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(usuarioModel.create.mock.calls[0].slice(6)).toEqual([null, null]);
   });
 });

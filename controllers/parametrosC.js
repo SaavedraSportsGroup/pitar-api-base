@@ -1,5 +1,6 @@
 import { ParametrosModel } from "../models/parametros.js";
 import { UbicacionModel } from "../models/ubicacion.js";
+import { construirNivelesArbitro } from "../utils/nivelArbitral.js";
 
 export class ParametrosController {
   static getParametros = async (req, res) => {
@@ -21,6 +22,12 @@ export class ParametrosController {
         (await ParametrosModel.getTablasCodigos("ARBITROS_NIVEL")) || [];
       const arbitrosEspecialidad =
         (await ParametrosModel.getTablasCodigos("ARBITROS_ESPECIALIDAD")) || [];
+      // Opciones del dropdown «Nivel-rango» (alta de árbitro y ascenso): los
+      // 8 niveles válidos con su categoría/rango de base y su etiqueta.
+      const nivelesArbitro = construirNivelesArbitro(
+        arbitrosCategoria,
+        arbitrosNivel,
+      );
       const data = {
         roles,
         generos,
@@ -32,6 +39,7 @@ export class ParametrosController {
         arbitrosCategoria,
         arbitrosNivel,
         arbitrosEspecialidad,
+        nivelesArbitro,
       };
       res.status(200).json(data);
     } catch (error) {

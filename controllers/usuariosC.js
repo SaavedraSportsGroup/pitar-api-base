@@ -103,6 +103,11 @@ export class UsuarioController {
       if (newUsuario.username && newUsuario.email) {
         await sendWelcomeEmail({
           to: newUsuario.email,
+          // Igual que la plantilla de designación: el saludo usa el nombre
+          // completo del empleado, nunca el nombre de usuario.
+          nombre:
+            `${nombres ?? ""} ${apellidos ?? ""}`.trim() ||
+            newUsuario.username,
           username: newUsuario.username,
           password: newUsuario.temporaryPassword,
         });

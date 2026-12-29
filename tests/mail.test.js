@@ -65,6 +65,7 @@ describe("mail: sin SMTP configurado no envía y no rompe", () => {
 
     const bienvenida = await sendWelcomeEmail({
       to: "arbitro@ejemplo.test",
+      nombre: "Ana Pérez",
       username: "ARB001",
       password: "Temporal1",
     });
@@ -96,6 +97,7 @@ describe("mail: con SMTP configurado", () => {
 
     const info = await sendWelcomeEmail({
       to: "arbitro@ejemplo.test",
+      nombre: "Ana Pérez",
       username: "ARB001",
       password: "Temporal1",
     });
@@ -115,6 +117,12 @@ describe("mail: con SMTP configurado", () => {
     // Lo que un usuario no puede perder: su usuario y la clave temporal.
     expect(correo.html).toContain("ARB001");
     expect(correo.html).toContain("Temporal1");
+    // El saludo usa el nombre del empleado (como la plantilla de designación) y no el usuario.
+    expect(correo.html).toContain("<p>Hola Ana Pérez,</p>");
+    expect(correo.html).not.toContain("Hola ARB001");
+    // Credenciales en lista, con el mismo formato que la designación.
+    expect(correo.html).toMatch(/<li><strong>Usuario:<\/strong> ARB001<\/li>/);
+    expect(correo.html).toMatch(/<li><strong>Contraseña temporal:<\/strong> Temporal1<\/li>/);
   });
 
   it("sin MAIL_FROM el remitente es MAIL_USER y el puerto cae en 587", async () => {
@@ -177,6 +185,7 @@ describe("mail: el envío nunca interrumpe la operación", () => {
 
     const info = await sendWelcomeEmail({
       to: "arbitro@ejemplo.test",
+      nombre: "Ana Pérez",
       username: "ARB001",
       password: "Temporal1",
     });

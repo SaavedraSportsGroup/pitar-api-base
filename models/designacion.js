@@ -24,12 +24,16 @@ const BASE_SELECT = `
   ,   act.username                                AS act_codigo
   ,   CONCAT(act_e.nombres, ' ', act_e.apellidos) AS act_nombre
   ,   pa.estado_confirmacion                        AS estado_confirmacion
+  ,   pr.estado                                    AS estado_evidencias
   FROM partidos_arbitros pa
   JOIN arbitros_funciones af ON af.id = pa.id_funcion
   LEFT JOIN empleados des_e ON des_e.id = pa.id_arbitro_des
   LEFT JOIN usuarios  des   ON des.id = des_e.id_usuario
   LEFT JOIN empleados act_e ON act_e.id = pa.id_arbitro_act
   LEFT JOIN usuarios  act   ON act.id = act_e.id_usuario
+  LEFT JOIN partido_reportes pr
+         ON pr.id_campeonato = pa.id_campeonato
+        AND pr.codigo_partido = pa.codigo_partido
 `;
 
 export class DesignacionModel {

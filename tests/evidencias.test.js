@@ -402,6 +402,163 @@ describe("POST /api/partidos/:id/:codigo/evidencias", () => {
   });
 });
 
+describe("POST /api/partidos/:id/:codigo/evidencias/reporte", () => {
+  const todas = [
+    { tipo: "PLANILLA", nombre_archivo: "planilla-26-MAYM01.pdf" },
+    { tipo: "FOTO", nombre_archivo: "foto-26-MAYM01.jpg" },
+  ];
+
+  it("envía el reporte con todas las evidencias y avisa a cada empleado REV", async () => {
+    evidencias.resultadoSubido.mockResolvedValue(true);
+    evidencias.listarPorPartido.mockResolvedValue(todas);
+    usuarios.getEmpleadoIdsPorRoles.mockResolvedValue([11, 12]);
+    const token = entrar(ADM, ["ADM"]);
+
+    const res = await enviarReporte(token);
+    await esperarDisparo();
+
+    expect(res.status).toBe(201);
+    expect(res.body.message).toBe("Reporte de actuación enviado para revisión");
+    expect(res.body.reporte.estado).toBe("EnRevision");
+    expect(evidencias.crearReporte).toHaveBeenCalledWith({
+      idCampeonato: 26,
+      codigoPartido: "MAYM01",
+      idEmpleadoEnvio: null,
+    });
+    expect(usuarios.getEmpleadoIdsPorRoles).toHaveBeenCalledWith(["REV"]);
+    expect(notificaciones.create).toHaveBeenCalledTimes(2);
+    expect(notificaciones.create).toHaveBeenCalledWith({
+      idEmpleado: 11,
+      tipo: "reporte_actuacion_enviado",
+      titulo: "Reporte de actuación para revisión",
+      mensaje:
+        "Reporte de actuación del partido MAYM01 del 05/12/2026 enviado para revisión.",
+      idCampeonato: 26,
+      codigoPartido: "MAYM01",
+    });
+    expect(push.sendPushToEmployee).toHaveBeenCalledWith(
+      expect.objectContaining({ idEmpleado: 11 }),
+    );
+  });
+
+  it("un fallo al notificar no cambia la respuesta", async () => {
+    evidencias.resultadoSubido.mockResolvedValue(true);
+    evidencias.listarPorPartido.mockResolvedValue(todas);
+    notificaciones.create.mockRejectedValue(new Error("tabla ausente"));
+    const token = entrar(ADM, ["ADM"]);
+
+    const res = await enviarReporte(token);
+    await esperarDisparo();
+
+    expect(res.status).toBe(201);
+  });
+
+  it("409 si falta alguna evidencia o el resultado de SISCAMP", async () => {
+    evidencias.resultadoSubido.mockResolvedValue(true);
+    evidencias.listarPorPartido.mockResolvedValue([todas[0]]);
+    const token = entrar(ADM, ["ADM"]);
+
+    const sinFoto = await enviarReporte(token);
+    expect(sinFoto.status).toBe(409);
+    expect(sinFoto.body).toEqual({
+      message: "No se puede enviar el reporte hasta cargar todas las evidencias.",
+    });
+
+    evidencias.resultadoSubido.mockResolvedValue(false);
+    evidencias.listarPorPartido.mockResolvedValue(todas);
+    const sinResultado = await enviarReporte(token);
+    expect(sinResultado.status).toBe(409);
+    expect(evidencias.crearReporte).not.toHaveBeenCalled();
+  });
+
+  it("409 si el reporte ya fue enviado (idempotencia del bloqueo)", async () => {
+    evidencias.resultadoSubido.mockResolvedValue(true);
+    evidencias.listarPorPartido.mockResolvedValue(todas);
+    evidencias.getReporte.mockResolvedValue({ id: 1, estado: "Revisado" });
+    const token = entrar(ADM, ["ADM"]);
+
+    const res = await enviarReporte(token);
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      message: "El reporte de actuación ya fue enviado para revisión.",
+    });
+    expect(evidencias.crearReporte).not.toHaveBeenCalled();
+  });
+
+  it("403 para un ARB no actuante y 409 si el partido no está Jugado", async () => {
+    const tokenOtro = entrar(ARB_OTRO, ["ARB"]);
+    const ajeno = await enviarReporte(tokenOtro);
+    expect(ajeno.status).toBe(403);
+
+    evidencias.getPartidoInfo.mockResolvedValue({ ...PARTIDO, estado: "Programado" });
+    const token = entrar(ADM, ["ADM"]);
+    const programado = await enviarReporte(token);
+    expect(programado.status).toBe(409);
+    expect(programado.body).toEqual({
+      message: "El partido aún no está Jugado; no se puede enviar el reporte.",
+    });
+  });
+});
+
+describe("PATCH /api/partidos/:id/:codigo/evidencias/revision", () => {
+  it("un REV aprueba o rechaza el reporte", async () => {
+    evidencias.getReporte.mockResolvedValue({ id: 1, estado: "EnRevision" });
+    const token = entrar(REV, ["REV"]);
+
+    const res = await revisar(token, { estado: "Rechazado" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.estado).toBe("Aprobado");
+    expect(evidencias.revisarReporte).toHaveBeenCalledWith({
+      idCampeonato: 26,
+      codigoPartido: "MAYM01",
+      estado: "Rechazado",
+    });
+  });
+
+  it("400 con estado fuera del catálogo y 409 si ya fue revisado", async () => {
+    const token = entrar(REV, ["REV"]);
+
+    const malo = await revisar(token, { estado: "EnRevision" });
+    expect(malo.status).toBe(400);
+    expect(malo.body).toEqual({
+      message: "estado de revisión inválido (Aprobado o Rechazado)",
+    });
+    expect(evidencias.getReporte).not.toHaveBeenCalled();
+
+    evidencias.getReporte.mockResolvedValue({ id: 1, estado: "Aprobado" });
+    const repetido = await revisar(token, { estado: "Aprobado" });
+    expect(repetido.status).toBe(409);
+    expect(repetido.body).toEqual({
+      message: "El reporte de actuación ya fue revisado.",
+    });
+    expect(evidencias.revisarReporte).not.toHaveBeenCalled();
+  });
+
+  it("404 cuando el partido no tiene reporte enviado", async () => {
+    evidencias.getReporte.mockResolvedValue(undefined);
+    const token = entrar(REV, ["REV"]);
+
+    const res = await revisar(token, { estado: "Aprobado" });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({
+      message: "El partido no tiene reporte enviado para revisión.",
+    });
+  });
+
+  it("sólo el rol REV puede revisar", async () => {
+    const token = entrar(ADM, ["ADM"]);
+
+    const res = await revisar(token, { estado: "Aprobado" });
+
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ message: DENY_MESSAGE });
+    expect(evidencias.getReporte).not.toHaveBeenCalled();
+  });
+});
+
 describe("servicio SISCAMP — enlace de resultados", () => {
   it("firma el token r con HMAC-SHA256 igual que ref_encode de SISCAMP", () => {
     const secreto = "s".repeat(40);
@@ -626,5 +783,60 @@ describe("modelo — SQL de evidencias contra pool falso", () => {
       "UPDATE partido_evidencias SET revisada = 1",
     );
     expect(paramsEvidencias).toEqual([26, "MAYM01"]);
+  });
+});
+
+describe("estado de evidencias en Mis Partidos", () => {
+  it("listarPorEmpleado expone el estado del reporte del partido", async () => {
+    const { DesignacionModel } = await vi.importActual("../models/designacion.js");
+    pool.pitar.mockResolvedValueOnce([
+      [
+        {
+          id: 44,
+          id_campeonato: 26,
+          codigo_partido: "MAYM01",
+          id_funcion: 1,
+          funcion_codigo: "R1",
+          funcion_nombre: "Primer árbitro",
+          id_arbitro_des: 9,
+          id_arbitro_act: null,
+          estado_confirmacion: "Confirmado",
+          estado_evidencias: "EnRevision",
+        },
+      ],
+      [],
+    ]);
+    pool.siscamp.mockResolvedValueOnce([
+      [
+        {
+          id_campeonato: 26,
+          codigo_partido: "MAYM01",
+          fecha: "2026-12-05",
+          hora: "08:00:00",
+          lugar: "Coliseo",
+          equipo_1: "A",
+          equipo_2: "B",
+          categoria: "Mayores",
+          rama: "Mixta",
+          estado: "Jugado",
+        },
+      ],
+      [],
+    ]);
+
+    const filas = await DesignacionModel.listarPorEmpleado(9);
+
+    expect(filas[0].estado_evidencias).toBe("EnRevision");
+    expect(filas[0].estado).toBe("Jugado");
+    const [sql] = pool.pitar.mock.calls[0];
+    const consulta = sql.replace(/\s+/g, " ");
+    expect(consulta).toContain("LEFT JOIN partido_reportes pr");
+    expect(consulta).toContain("pr.id_campeonato = pa.id_campeonato");
+    expect(consulta).toContain("pr.estado AS estado_evidencias");
+  });
+
+  it("el rol REV es asignable y destinatario de la notificación", async () => {
+    const { UsuarioController } = await vi.importActual("../controllers/usuariosC.js");
+    expect(UsuarioController.ROLES_VALIDOS).toContain("REV");
   });
 });

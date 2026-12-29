@@ -4,7 +4,7 @@ import { sendWelcomeEmail } from "../config/mail.js";
 import { normalizarNivel } from "../utils/nivelArbitral.js";
 
 export class UsuarioController {
-  static ROLES_VALIDOS = ["ADM", "GER", "SUP", "ARB", "CNT"];
+  static ROLES_VALIDOS = ["ADM", "GER", "SUP", "ARB", "CNT", "REV"];
 
   static getAll = async (req, res) => {
     try {

@@ -38,4 +38,17 @@ partidoRouter.post(
   uploadEvidencia,
   EvidenciaController.subir,
 );
+partidoRouter.post(
+  "/:idCampeonato/:codigo/evidencias/reporte",
+  AuthMiddleware,
+  canUploadEvidencias,
+  EvidenciaController.enviarReporte,
+);
+partidoRouter.patch(
+  "/:idCampeonato/:codigo/evidencias/revision",
+  AuthMiddleware,
+  canReviewEvidencias,
+  EvidenciaController.revision,
+);
+
 export default partidoRouter;

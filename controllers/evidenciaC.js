@@ -270,4 +270,114 @@ export class EvidenciaController {
     }
   };
 
+  // POST /api/partidos/:idCampeonato/:codigo/evidencias/reporte
+  static enviarReporte = async (req, res) => {
+    try {
+      const ctx = getPartidoCtx(req);
+      if (ctx.error) return res.status(ctx.error).json({ message: ctx.message });
+
+      const partido = await EvidenciaModel.getPartidoInfo(ctx);
+      if (!partido) {
+        return res.status(404).json({ message: "Partido no encontrado" });
+      }
+
+      if (!esJugado(partido)) {
+        return res.status(409).json({
+          message: "El partido aún no está Jugado; no se puede enviar el reporte.",
+        });
+      }
+
+      const autorizado =
+        esGestor(req) ||
+        (await esActuanteConfirmado(ctx, req.user?.id_empleado));
+      if (!autorizado) {
+        return res.status(403).json({ message: DENY_MESSAGE });
+      }
+
+      const existente = await EvidenciaModel.getReporte(ctx);
+      if (existente) {
+        return res.status(409).json({
+          message: "El reporte de actuación ya fue enviado para revisión.",
+        });
+      }
+
+      const [resultadoSubido, filas] = await Promise.all([
+        EvidenciaModel.resultadoSubido(ctx),
+        EvidenciaModel.listarPorPartido(ctx),
+      ]);
+      const tiposCargados = new Set(filas.map((fila) => fila.tipo));
+      const completo =
+        resultadoSubido &&
+        TIPOS_EVIDENCIA.every((tipo) => tiposCargados.has(tipo));
+      if (!completo) {
+        return res.status(409).json({
+          message: "No se puede enviar el reporte hasta cargar todas las evidencias.",
+        });
+      }
+
+      let reporte;
+      try {
+        reporte = await EvidenciaModel.crearReporte({
+          ...ctx,
+          idEmpleadoEnvio: req.user?.id_empleado ?? null,
+        });
+      } catch (error) {
+        if (error?.errno === 1062) {
+          return res.status(409).json({
+            message: "El reporte de actuación ya fue enviado para revisión.",
+          });
+        }
+        throw error;
+      }
+
+      notificarRevision(ctx, partido);
+
+      return res.status(201).json({
+        message: "Reporte de actuación enviado para revisión",
+        reporte,
+      });
+    } catch (error) {
+      console.log("Error al enviar el reporte de actuación.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
+
+  // PATCH /api/partidos/:idCampeonato/:codigo/evidencias/revision
+  // Body: { estado: "Aprobado" | "Rechazado" } — sólo rol REV (guard en ruta).
+  static revision = async (req, res) => {
+    try {
+      const ctx = getPartidoCtx(req);
+      if (ctx.error) return res.status(ctx.error).json({ message: ctx.message });
+
+      const estado = req.body?.estado;
+      if (!ESTADOS_REVISION.includes(estado)) {
+        return res.status(400).json({
+          message: "estado de revisión inválido (Aprobado o Rechazado)",
+        });
+      }
+
+      const reporte = await EvidenciaModel.getReporte(ctx);
+      if (!reporte) {
+        return res
+          .status(404)
+          .json({ message: "El partido no tiene reporte enviado para revisión." });
+      }
+      if (reporte.estado !== "EnRevision") {
+        return res
+          .status(409)
+          .json({ message: "El reporte de actuación ya fue revisado." });
+      }
+
+      const actualizado = await EvidenciaModel.revisarReporte({ ...ctx, estado });
+      if (!actualizado) {
+        return res
+          .status(409)
+          .json({ message: "El reporte de actuación ya fue revisado." });
+      }
+      return res.json(actualizado);
+    } catch (error) {
+      console.log("Error al registrar la revisión de evidencias.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
 }

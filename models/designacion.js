@@ -131,6 +131,42 @@ export class DesignacionModel {
   }
 
   // Assignable referees: ACTIVE employees whose user holds the ARB role.
+  // Funciones ya asignadas a un empleado en los partidos dados (por la llave
+  // compuesta campeonato + código). Devuelve un Map por partido para que el
+  // listado de pendientes pueda mostrar también los partidos que el empleado
+  // ya tiene cubiertos aunque no quede ninguna función libre.
+  static async misFuncionesPorPartido(partidos, idEmpleado) {
+    if (!partidos || partidos.length === 0) return new Map();
+
+    const where = partidos
+      .map(() => "(pa.id_campeonato = ? AND pa.codigo_partido = ?)")
+      .join(" OR ");
+    const params = partidos.flatMap((p) => [p.id_campeonato, p.codigo]);
+
+    const [filas] = await db.pitar.query(
+      `SELECT pa.id_campeonato, pa.codigo_partido, pa.id_funcion,
+              af.codigo, af.nombre
+         FROM partidos_arbitros pa
+         JOIN arbitros_funciones af ON af.id = pa.id_funcion
+        WHERE (${where})
+          AND pa.id_arbitro_des = ?
+        ORDER BY af.orden`,
+      [...params, idEmpleado],
+    );
+
+    const porPartido = new Map();
+    for (const fila of filas) {
+      const clave = `${fila.id_campeonato}:${fila.codigo_partido}`;
+      if (!porPartido.has(clave)) porPartido.set(clave, []);
+      porPartido.get(clave).push({
+        id_funcion: fila.id_funcion,
+        codigo: fila.codigo,
+        nombre: fila.nombre,
+      });
+    }
+    return porPartido;
+  }
+
   static async arbitroAsignable(idEmpleado) {
     const [rows] = await db.pitar.query(
       `SELECT 1

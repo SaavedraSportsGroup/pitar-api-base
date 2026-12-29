@@ -12,7 +12,10 @@ import app from "../app.js";
 // abre una conexión.
 const { campeonatos, designaciones, usuarios, pool } = vi.hoisted(() => ({
   campeonatos: { partidosEnVentana: vi.fn() },
-  designaciones: { funcionesPendientesPorPartido: vi.fn() },
+  designaciones: {
+    funcionesPendientesPorPartido: vi.fn(),
+    misFuncionesPorPartido: vi.fn(),
+  },
   usuarios: { getById: vi.fn(), getRoleCodes: vi.fn() },
   pool: { pitar: vi.fn(), siscamp: vi.fn() },
 }));
@@ -80,6 +83,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   campeonatos.partidosEnVentana.mockResolvedValue([]);
   designaciones.funcionesPendientesPorPartido.mockResolvedValue(new Map());
+  designaciones.misFuncionesPorPartido.mockResolvedValue(new Map());
 });
 
 describe("GET /api/partidos/pendientes — ventana y funciones pendientes", () => {
@@ -93,7 +97,9 @@ describe("GET /api/partidos/pendientes — ventana y funciones pendientes", () =
     const res = await listar(token);
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual([{ ...partido(), funciones_pendientes: [R1] }]);
+    expect(res.body).toEqual([
+      { ...partido(), funciones_pendientes: [R1], misFunciones: [] },
+    ]);
     expect(campeonatos.partidosEnVentana).toHaveBeenCalledWith({
       fecha: "2026-12-05",
       horaInicio: "08:00:00",
@@ -177,6 +183,61 @@ describe("GET /api/partidos/pendientes — ventana y funciones pendientes", () =
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual([]);
+  });
+});
+
+describe("GET /api/partidos/pendientes — partidos ya asignados al empleado", () => {
+  it("rechaza id_empleado inválido sin consultar los modelos", async () => {
+    const token = entrar(ADM, ["ADM"]);
+
+    for (const malo of ["abc", "0", "-3", "1.5"]) {
+      const res = await listar(token, `?${VENTANA}&id_empleado=${malo}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({
+        message: "id_empleado debe ser un número entero positivo",
+      });
+    }
+    expect(campeonatos.partidosEnVentana).not.toHaveBeenCalled();
+  });
+
+  it("incluye un partido sin funciones pendientes si el empleado ya está designado", async () => {
+    const RR = { id_funcion: 3, codigo: "RR", nombre: "Relojero" };
+    campeonatos.partidosEnVentana.mockResolvedValue([
+      partido(),
+      partido({ codigo: "MAYM43", numero: 43 }),
+    ]);
+    designaciones.funcionesPendientesPorPartido.mockResolvedValue(
+      pendientes({ "26:MAYM42": [R1], "26:MAYM43": [] }),
+    );
+    designaciones.misFuncionesPorPartido.mockResolvedValue(
+      pendientes({ "26:MAYM43": [RR] }),
+    );
+    const token = entrar(ADM, ["ADM"]);
+
+    const res = await listar(token, `?${VENTANA}&id_empleado=9`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.map((p) => p.codigo)).toEqual(["MAYM42", "MAYM43"]);
+    const asignado = res.body.find((p) => p.codigo === "MAYM43");
+    expect(asignado.funciones_pendientes).toEqual([]);
+    expect(asignado.misFunciones).toEqual([RR]);
+    const otro = res.body.find((p) => p.codigo === "MAYM42");
+    expect(otro.misFunciones).toEqual([]);
+  });
+
+  it("sin id_empleado no consulta las funciones ya asignadas al empleado", async () => {
+    campeonatos.partidosEnVentana.mockResolvedValue([partido()]);
+    designaciones.funcionesPendientesPorPartido.mockResolvedValue(
+      pendientes({ "26:MAYM42": [R1] }),
+    );
+    const token = entrar(ADM, ["ADM"]);
+
+    const res = await listar(token);
+
+    expect(res.status).toBe(200);
+    expect(designaciones.misFuncionesPorPartido).not.toHaveBeenCalled();
+    expect(res.body[0].misFunciones).toEqual([]);
   });
 });
 
@@ -382,6 +443,40 @@ describe("modelo — funciones pendientes contra el catálogo completo", () => {
 
   it("sin partidos no consulta la base", async () => {
     const mapa = await DesignacionModel.funcionesPendientesPorPartido([]);
+
+    expect(mapa.size).toBe(0);
+    expect(pool.pitar).not.toHaveBeenCalled();
+  });
+
+  it("misFuncionesPorPartido agrupa por partido las funciones del empleado", async () => {
+    pool.pitar.mockResolvedValue([
+      [
+        {
+          id_campeonato: 26,
+          codigo_partido: "MAYM42",
+          id_funcion: 3,
+          codigo: "RR",
+          nombre: "Relojero",
+        },
+      ],
+      [],
+    ]);
+
+    const mapa = await DesignacionModel.misFuncionesPorPartido(
+      [{ id_campeonato: 26, codigo: "MAYM42" }],
+      9,
+    );
+
+    expect(mapa.get("26:MAYM42")).toEqual([
+      { id_funcion: 3, codigo: "RR", nombre: "Relojero" },
+    ]);
+    const [sql, params] = pool.pitar.mock.calls[0];
+    expect(sql.replace(/\s+/g, " ")).toContain("id_arbitro_des = ?");
+    expect(params).toEqual([26, "MAYM42", 9]);
+  });
+
+  it("misFuncionesPorPartido sin partidos no consulta la base", async () => {
+    const mapa = await DesignacionModel.misFuncionesPorPartido([], 9);
 
     expect(mapa.size).toBe(0);
     expect(pool.pitar).not.toHaveBeenCalled();

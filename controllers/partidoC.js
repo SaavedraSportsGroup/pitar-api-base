@@ -30,11 +30,14 @@ export class PartidoController {
   // pools cannot be joined, so both sources are merged here.
   // Payload: [{ id_campeonato, campeonato, codigo, numero, fecha, hora, lugar,
   //             categoria, rama, equipo_1, equipo_2, estado,
-  //             funciones_pendientes: [{ id_funcion, codigo, nombre }] }]
+  //             funciones_pendientes: [{ id_funcion, codigo, nombre }],
+  //             misFunciones: [{ id_funcion, codigo, nombre }] }]
+  // Con `id_empleado` también se incluyen los partidos donde ese empleado ya
+  // tiene una designación aunque no queden funciones pendientes.
   // ordered by hora, campeonato, numero. Roles ADM/GER/SUP guard the route.
   static pendientes = async (req, res) => {
     try {
-      const { fecha, hora_inicio, hora_fin } = req.query;
+      const { fecha, hora_inicio, hora_fin, id_empleado } = req.query;
 
       if (
         typeof fecha !== "string" ||
@@ -72,6 +75,22 @@ export class PartidoController {
           .json({ message: "hora_inicio debe ser anterior a hora_fin" });
       }
 
+      // `id_empleado` es opcional: con él se muestran también los partidos
+      // que ese empleado ya tiene asignados en la franja.
+      let idEmpleado = null;
+      if (id_empleado !== undefined && id_empleado !== "") {
+        if (
+          typeof id_empleado !== "string" ||
+          !/^\d+$/.test(id_empleado) ||
+          Number(id_empleado) <= 0
+        ) {
+          return res.status(400).json({
+            message: "id_empleado debe ser un número entero positivo",
+          });
+        }
+        idEmpleado = Number(id_empleado);
+      }
+
       const partidos = await CampeonatoModel.partidosEnVentana({
         fecha,
         horaInicio,
@@ -79,13 +98,21 @@ export class PartidoController {
       });
       const funcionesPendientes =
         await DesignacionModel.funcionesPendientesPorPartido(partidos);
+      const misFunciones = idEmpleado
+        ? await DesignacionModel.misFuncionesPorPartido(partidos, idEmpleado)
+        : new Map();
 
       const items = partidos
         .map((partido) => ({
           ...partido,
           funciones_pendientes: funcionesPendientes.get(clavePartido(partido)) ?? [],
+          misFunciones: misFunciones.get(clavePartido(partido)) ?? [],
         }))
-        .filter((partido) => partido.funciones_pendientes.length > 0)
+        .filter(
+          (partido) =>
+            partido.funciones_pendientes.length > 0 ||
+            partido.misFunciones.length > 0,
+        )
         .sort(compararPartidos);
 
       return res.json(items);

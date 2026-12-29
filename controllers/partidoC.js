@@ -31,7 +31,7 @@ export class PartidoController {
   // Payload: [{ id_campeonato, campeonato, codigo, numero, fecha, hora, lugar,
   //             categoria, rama, equipo_1, equipo_2, estado,
   //             funciones_pendientes: [{ id_funcion, codigo, nombre }],
-  //             misFunciones: [{ id_funcion, codigo, nombre }] }]
+  //             misFunciones: [{ id, id_funcion, codigo, nombre }] }]
   // Con `id_empleado` también se incluyen los partidos donde ese empleado ya
   // tiene una designación aunque no queden funciones pendientes.
   // ordered by hora, campeonato, numero. Roles ADM/GER/SUP guard the route.

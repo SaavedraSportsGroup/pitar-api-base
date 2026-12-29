@@ -44,6 +44,17 @@ designacionesRouter.patch(
   DesignacionController.confirmacion,
 );
 
+// PATCH /api/designaciones/:id/funcion
+// Body: { id_funcion }. Mueve la asignación del árbitro a otra función del
+// mismo partido; sólo antes de la fecha/hora del partido. Mismos roles que
+// asignan designaciones (ADM/GER/SUP).
+designacionesRouter.patch(
+  "/:id/funcion",
+  AuthMiddleware,
+  requireRole("ADM", "GER", "SUP"),
+  DesignacionController.cambiarFuncion,
+);
+
 // GET /api/designaciones/empleado/:idEmpleado
 // The employee's own designations (as designated referee) with partido data.
 designacionesRouter.get(

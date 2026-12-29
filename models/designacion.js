@@ -144,7 +144,7 @@ export class DesignacionModel {
     const params = partidos.flatMap((p) => [p.id_campeonato, p.codigo]);
 
     const [filas] = await db.pitar.query(
-      `SELECT pa.id_campeonato, pa.codigo_partido, pa.id_funcion,
+      `SELECT pa.id, pa.id_campeonato, pa.codigo_partido, pa.id_funcion,
               af.codigo, af.nombre
          FROM partidos_arbitros pa
          JOIN arbitros_funciones af ON af.id = pa.id_funcion
@@ -159,6 +159,7 @@ export class DesignacionModel {
       const clave = `${fila.id_campeonato}:${fila.codigo_partido}`;
       if (!porPartido.has(clave)) porPartido.set(clave, []);
       porPartido.get(clave).push({
+        id: fila.id,
         id_funcion: fila.id_funcion,
         codigo: fila.codigo,
         nombre: fila.nombre,
@@ -183,8 +184,8 @@ export class DesignacionModel {
 
   // Can this employee be DESIGNATED for a given partido? True when they have a
   // free (DISPONIBLE) availability slot covering the match date/time, OR when
-  // they are already designated in this same match (a referee can cover several
-  // functions of one match; its slot is already locked as ASIGNADO).
+  // they are already designated in this same match (the same referee while
+  // editing his own row; its slot is already locked as ASIGNADO).
   static async arbitroDisponibleParaPartido(
     idEmpleado,
     { idCampeonato, codigoPartido, fecha, hora },
@@ -232,6 +233,38 @@ export class DesignacionModel {
     );
 
     return this.getPorFuncion({ idCampeonato, codigoPartido, idFuncion });
+  }
+
+  // ¿El empleado ya tiene una designación (como designado) en ese partido?
+  // `excluirId` ignora la fila que se está reevaluando (PUT del mismo
+  // designado). Regla 4.11: una sola asignación por árbitro y partido.
+  static async existeAsignacionDeEmpleadoEnPartido({
+    idCampeonato,
+    codigoPartido,
+    idEmpleado,
+    excluirId = null,
+  }) {
+    const [rows] = await db.pitar.query(
+      `SELECT 1
+         FROM partidos_arbitros
+        WHERE id_campeonato = ? AND codigo_partido = ? AND id_arbitro_des = ?
+          AND (? IS NULL OR id <> ?)
+        LIMIT 1`,
+      [idCampeonato, codigoPartido, idEmpleado, excluirId, excluirId],
+    );
+    return rows.length > 0;
+  }
+
+  // Mueve la fila existente a otra función del mismo partido. Una sola sentencia
+  // UPDATE (atómica); la clave única (campeonato, partido, función) es el
+  // respaldo de concurrencia y su errno 1062 lo traduce el controlador a 409.
+  // La confirmación del árbitro y su franja no cambian: mismo partido y hora.
+  static async cambiarFuncion({ id, idFuncion }) {
+    await db.pitar.execute(
+      "UPDATE partidos_arbitros SET id_funcion = ? WHERE id = ?",
+      [idFuncion, id],
+    );
+    return this.getById(id);
   }
 
   // Estado de confirmación del árbitro (no del partido). Es un campo propio de

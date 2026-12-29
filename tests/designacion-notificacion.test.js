@@ -21,6 +21,9 @@ const { designaciones, campeonatos, notificaciones, usuarios, mail } = vi.hoiste
     listarPorPartido: vi.fn(),
     listarPorEmpleado: vi.fn(),
     empleadoExiste: vi.fn(),
+    getById: vi.fn(),
+    existeAsignacionDeEmpleadoEnPartido: vi.fn(),
+    cambiarFuncion: vi.fn(),
   },
   campeonatos: { partidoProgramadoExiste: vi.fn(), partidoExiste: vi.fn() },
   notificaciones: { create: vi.fn(), listarPorEmpleado: vi.fn() },
@@ -37,7 +40,7 @@ vi.mock("../config/mail.js", () => ({ sendDesignacionEmail: mail.sendDesignacion
 const ADM = { id: 1, username: "admin", id_empleado: null, activo: 1, roles: ["ADM"] };
 
 const PARTIDO = {
-  fecha: "2026-12-05",
+  fecha: "2099-12-05",
   hora: "08:00:00",
   lugar: "Coliseo El Salitre",
   equipo_1: "Bogotá A",
@@ -98,6 +101,7 @@ beforeEach(() => {
   designaciones.arbitroDisponibleParaPartido.mockResolvedValue(true);
   designaciones.datosPartido.mockResolvedValue(PARTIDO);
   designaciones.getPorFuncion.mockResolvedValue(null);
+  designaciones.existeAsignacionDeEmpleadoEnPartido.mockResolvedValue(false);
   designaciones.create.mockResolvedValue(FILA);
   designaciones.franjaQueCubre.mockResolvedValue(null);
   notificaciones.create.mockResolvedValue({ id: 1 });
@@ -119,7 +123,7 @@ describe("POST designación", () => {
       tipo: "designacion_asignada",
       titulo: "Nueva designación",
       mensaje:
-        "Te designaron como R1 (Primer árbitro) para el partido MAYM42 del 05/12/2026 08:00 en Coliseo El Salitre.",
+        "Te designaron como R1 (Primer árbitro) para el partido MAYM42 del 05/12/2099 08:00 en Coliseo El Salitre.",
       idCampeonato: 26,
       codigoPartido: "MAYM42",
     });

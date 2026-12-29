@@ -1,5 +1,6 @@
 import { db } from "../config/db.js";
 import bcrypt from "bcryptjs";
+import { ArbitroNivelModel } from "./arbitroNivel.js";
 
 export class UsuarioModel {
   static async getAll(q = "") {
@@ -90,6 +91,8 @@ export class UsuarioModel {
     documento,
     email,
     roles,
+    nivel = null,
+    idUsuarioRegistro = null,
   ) {
     const pass =
       "." + nombres.slice(-1) + documento + apellidos.charAt(0) + ".";
@@ -152,6 +155,31 @@ export class UsuarioModel {
           "INSERT usuario_rol (id_usuario, id_rol) VALUES ?",
           [values],
         );
+      }
+
+      // Nivel arbitral del alta (sólo si el usuario tiene rol ARB y el
+      // controlador ya validó el combo): fila vigente + primer registro del
+      // historial, dentro de la MISMA transacción que crea usuario y empleado.
+      if (nivel) {
+        const [usuarioRows] = await conn.query(
+          "SELECT id FROM usuarios WHERE username = ?",
+          [username],
+        );
+        const idUsuario = usuarioRows[0]?.id;
+        const [empleadoRows] = await conn.query(
+          "SELECT id FROM empleados WHERE id_usuario = ?",
+          [idUsuario],
+        );
+        const idEmpleado = empleadoRows[0]?.id;
+        if (!idEmpleado) {
+          throw new Error("El empleado recién creado no fue encontrado");
+        }
+        await ArbitroNivelModel.crearNivelInicial(conn, {
+          idEmpleado,
+          categoria: nivel.categoria,
+          rango: nivel.rango,
+          idUsuarioRegistro,
+        });
       }
 
       await conn.commit();

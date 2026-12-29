@@ -1,6 +1,8 @@
 import { UsuarioModel } from "../models/usuario.js";
 import { sendWelcomeEmail } from "../config/mail.js";
 
+import { normalizarNivel } from "../utils/nivelArbitral.js";
+
 export class UsuarioController {
   static ROLES_VALIDOS = ["ADM", "GER", "SUP", "ARB", "CNT"];
 
@@ -85,6 +87,24 @@ export class UsuarioController {
         });
       }
 
+      // El nivel-rango sólo aplica a árbitros (S1/S7): con rol ARB es
+      // obligatorio y válido (S8); sin ARB no se pide ni se escribe.
+      let nivelNormalizado = null;
+      if (rolesUnicos.includes("ARB")) {
+        const nivel = req.body.nivel;
+        const tieneDatos =
+          nivel && (nivel.categoria != null || nivel.rango != null);
+        if (!tieneDatos) {
+          return res.status(400).json({
+            message: "El nivel-rango es obligatorio para árbitros",
+          });
+        }
+        nivelNormalizado = normalizarNivel(nivel.categoria, nivel.rango);
+        if (!nivelNormalizado) {
+          return res.status(400).json({ message: "Nivel-rango inválido" });
+        }
+      }
+
       const newUsuario = await UsuarioModel.create(
         nombres,
         apellidos,
@@ -92,6 +112,8 @@ export class UsuarioController {
         documento,
         email,
         rolesUnicos,
+        nivelNormalizado,
+        req.user?.id ?? null,
       );
 
       if (!newUsuario)

@@ -28,6 +28,14 @@ export const MAX_FOTO_SIZE = 1 * 1024 * 1024; // 1 MB in bytes
 export const FOTO_LADO_MAXIMO = 512;
 export const FOTO_JPEG_CALIDAD = 82;
 
+// Evidencias de actuación por partido (`partido_evidencias.archivo`): el
+// archivo guardado nunca supera 1 MB. Las imágenes pueden llegar más grandes
+// (hasta 10 MB) y se comprimen en la API; el PDF de la planilla tiene 1 MB
+// como límite de entrada.
+export const MAX_EVIDENCIA_SIZE = 1 * 1024 * 1024; // 1 MB
+export const MAX_EVIDENCIA_ENTRADA = 10 * 1024 * 1024; // 10 MB
+export const EVIDENCIA_FOTO_LADO_MAXIMO = 1024;
+
 /**
  * Redimensiona la foto a un máximo de 512x512 conservando la proporción y la
  * re-codifica a JPEG antes de guardarla.
@@ -98,7 +106,6 @@ const uploadFotoMulter = multer({
   fileFilter: fotoFileFilter,
   limits: { fileSize: MAX_FOTO_SIZE },
 }).single("foto");
-
 /**
  * Translate an upload failure into a JSON response instead of letting the raw
  * error bubble up (which would crash the request with an HTML 500).
@@ -156,6 +163,67 @@ export const uploadFoto = (req, res, next) => {
   uploadFotoMulter(req, res, (err) => {
     if (err) {
       return handleUploadError(err, res, "La imagen supera el límite de 1 MB");
+    }
+    return next();
+  });
+};
+
+/**
+ * Comprime la foto de una evidencia de actuación a JPEG de máximo 1024 px por
+ * lado hasta que pese como máximo 1 MB, bajando calidad y luego dimensiones.
+ *
+ * @param {Buffer} buffer
+ * @returns {Promise<Buffer>}
+ */
+export const comprimirFotoEvidencia = async (buffer) => {
+  const intentos = [
+    { lado: 1024, calidad: 82 },
+    { lado: 1024, calidad: 70 },
+    { lado: 1024, calidad: 58 },
+    { lado: 800, calidad: 70 },
+    { lado: 800, calidad: 58 },
+    { lado: 640, calidad: 55 },
+  ];
+  for (const intento of intentos) {
+    const salida = await sharp(buffer)
+      .rotate()
+      .resize({
+        width: intento.lado,
+        height: intento.lado,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .jpeg({ quality: intento.calidad })
+      .toBuffer();
+    if (salida.length <= MAX_EVIDENCIA_SIZE) return salida;
+  }
+  throw new Error("La imagen supera el límite de 1 MB");
+};
+
+// Las evidencias no filtran MIME en multer: `tipo` llega en el mismo
+// multipart y el controlador valida el tipo real del archivo.
+const uploadEvidenciaMulter = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_EVIDENCIA_ENTRADA },
+}).single("archivo");
+
+/**
+ * Parsea el archivo de una evidencia desde el campo `archivo` (en memoria) y
+ * traduce cualquier fallo de multer a JSON.
+ *
+ * @type {import("express").RequestHandler}
+ */
+export const uploadEvidencia = (req, res, next) => {
+  uploadEvidenciaMulter(req, res, (err) => {
+    if (err) {
+      return handleUploadError(
+        err,
+        res,
+        "El archivo supera el límite permitido",
+      );
+    }
+    if (!req.file) {
+      return res.status(400).json({ message: "El archivo es obligatorio" });
     }
     return next();
   });

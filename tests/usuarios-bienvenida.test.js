@@ -131,3 +131,32 @@ describe("alta de usuario: nivel-rango del árbitro", () => {
     expect(usuarioModel.create.mock.calls[0].slice(6)).toEqual([null, null]);
   });
 });
+
+describe("alta de usuario: documento duplicado", () => {
+  it("responde 409 y no 500 cuando la BD rechaza por ER_DUP_ENTRY", async () => {
+    usuarioModel.create.mockRejectedValue(
+      Object.assign(new Error("Duplicate entry '123' for key 'documento'"), {
+        errno: 1062,
+        code: "ER_DUP_ENTRY",
+      }),
+    );
+    const res = respuesta();
+
+    await UsuarioController.create(
+      {
+        body: {
+          nombres: "Juan",
+          apellidos: "Pérez",
+          tipoDocumento: "CC",
+          documento: "123",
+          email: "juan@ejemplo.test",
+          roles: ["ADM"],
+        },
+      },
+      res,
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({ message: "El documento ya existe." });
+  });
+});

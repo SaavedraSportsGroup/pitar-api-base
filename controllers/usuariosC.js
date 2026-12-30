@@ -142,6 +142,12 @@ export class UsuarioController {
       });
     } catch (error) {
       console.log("Error al crear usuario.", error);
+      // La unicidad de empleados.documento la garantiza el índice UNIQUE de la
+      // tabla (atómico en INSERT y UPDATE); el ER_DUP_ENTRY (1062) es un
+      // documento repetido, no un error interno.
+      if (error?.errno === 1062) {
+        return res.status(409).json({ message: "El documento ya existe." });
+      }
       return res.status(500).json({ message: "Error interno del servidor" });
     }
   };

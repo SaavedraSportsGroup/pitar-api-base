@@ -10,9 +10,10 @@ import { uploadEvidencia } from "../middlewares/uploadM.js";
 // availability calendar, which shows the matches still missing functions in an
 // employee's time window.
 const canAssign = requireRole("ADM", "GER", "SUP");
-const canReadEvidencias = requireRole("ADM", "GER", "SUP", "ARB");
+const canReadEvidencias = requireRole("ADM", "GER", "SUP", "ARB", "REV");
 const canUploadEvidencias = requireRole("ADM", "GER", "ARB");
 const canReviewEvidencias = requireRole("REV");
+const canReviewAnexos = requireRole("ADM", "GER", "REV");
 
 const partidoRouter = Router();
 
@@ -49,6 +50,20 @@ partidoRouter.patch(
   AuthMiddleware,
   canReviewEvidencias,
   EvidenciaController.revision,
+);
+// Revisión por anexo (módulo Evidencias, ADM/GER/REV): decide PLANILLA o FOTO
+// y el estado del reporte se deriva del conjunto de anexos.
+partidoRouter.patch(
+  "/:idCampeonato/:codigo/evidencias/:tipo/revision",
+  AuthMiddleware,
+  canReviewAnexos,
+  EvidenciaController.revisarAnexo,
+);
+partidoRouter.get(
+  "/:idCampeonato/:codigo/evidencias/:tipo/archivo",
+  AuthMiddleware,
+  canReviewAnexos,
+  EvidenciaController.archivo,
 );
 
 export default partidoRouter;

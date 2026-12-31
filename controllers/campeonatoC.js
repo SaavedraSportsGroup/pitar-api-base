@@ -42,4 +42,25 @@ export class CampeonatoController {
       return res.status(500).json({ message: "Error interno del servidor" });
     }
   };
+
+  // GET /api/evidencias/campeonatos/:id/partidos  → only played (Jugado) matches
+  static getPartidosJugados = async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (invalidId(id)) {
+        return res.status(400).json({ message: "id de campeonato inválido" });
+      }
+
+      const existe = await CampeonatoModel.existe(Number(id));
+      if (!existe) {
+        return res.status(404).json({ message: "Campeonato no encontrado" });
+      }
+
+      const partidos = await CampeonatoModel.partidosJugadosDe(Number(id));
+      return res.json(partidos);
+    } catch (error) {
+      console.log("Error al obtener partidos jugados.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
 }

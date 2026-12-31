@@ -170,6 +170,7 @@ describe("GET /api/partidos/:id/partidos/:codigo/evidencias", () => {
         fecha_subida: "2026-12-05 10:00:00",
         id_empleado_subio: 9,
         revisada: false,
+        estado_revision: "Aprobado",
         bytes: 1200,
       },
     ]);
@@ -190,6 +191,7 @@ describe("GET /api/partidos/:id/partidos/:codigo/evidencias", () => {
         fecha_subida: "2026-12-05 10:00:00",
         id_empleado_subio: 9,
         revisada: false,
+        estado_revision: "Aprobado",
         bytes: 1200,
       },
       {
@@ -199,6 +201,7 @@ describe("GET /api/partidos/:id/partidos/:codigo/evidencias", () => {
         fecha_subida: null,
         id_empleado_subio: null,
         revisada: false,
+        estado_revision: null,
         bytes: null,
       },
     ]);
@@ -780,9 +783,9 @@ describe("modelo — SQL de evidencias contra pool falso", () => {
     expect(actualizado.estado).toBe("Aprobado");
     const [sqlEvidencias, paramsEvidencias] = pool.execute.mock.calls[2];
     expect(sqlEvidencias.replace(/\s+/g, " ")).toContain(
-      "UPDATE partido_evidencias SET revisada = 1",
+      "UPDATE partido_evidencias SET revisada = 1, estado_revision = ?",
     );
-    expect(paramsEvidencias).toEqual([26, "MAYM01"]);
+    expect(paramsEvidencias).toEqual(["Aprobado", 26, "MAYM01"]);
   });
 });
 

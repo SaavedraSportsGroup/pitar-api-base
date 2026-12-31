@@ -62,6 +62,16 @@ export class CampeonatoModel {
     return rows;
   }
 
+  // Played matches of one competition: the Evidencias module controls only
+  // the matches that are already Jugado in SISCAMP.
+  static async partidosJugadosDe(idCampeonato) {
+    const [rows] = await db.siscamp.query(
+      `${BASE_PARTIDOS} WHERE v.IdCamp = ? AND v.Estado = 'Jugado' ORDER BY v.Numero ASC`,
+      [idCampeonato],
+    );
+    return rows;
+  }
+
   // Assignable matches of the ACTIVE competitions that START inside the
   // half-open window [horaInicio, horaFin) of `fecha`: a match starting exactly
   // at horaFin belongs to the next window. The competition name is joined here

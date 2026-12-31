@@ -39,8 +39,9 @@ const getPartidoCtx = (req) => {
 const rolesDe = (req) =>
   Array.isArray(req.user?.roleCodes) ? req.user.roleCodes : [];
 
+// REV reads the attachments of any match from the Evidencias module.
 const esLectorPrivilegiado = (req) =>
-  rolesDe(req).some((code) => ["ADM", "GER", "SUP"].includes(code));
+  rolesDe(req).some((code) => ["ADM", "GER", "SUP", "REV"].includes(code));
 
 const esGestor = (req) =>
   rolesDe(req).some((code) => ["ADM", "GER"].includes(code));
@@ -156,6 +157,7 @@ export class EvidenciaController {
           fecha_subida: fila?.fecha_subida ?? null,
           id_empleado_subio: fila?.id_empleado_subio ?? null,
           revisada: Boolean(fila?.revisada),
+          estado_revision: fila?.estado_revision ?? null,
           bytes: fila?.bytes ?? null,
         };
       });
@@ -338,6 +340,95 @@ export class EvidenciaController {
       });
     } catch (error) {
       console.log("Error al enviar el reporte de actuación.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
+
+  // PATCH /api/partidos/:idCampeonato/:codigo/evidencias/:tipo/revision
+  // Body: { estado: "Aprobado" | "Rechazado" } — roles ADM/GER/REV (guard en
+  // ruta). Decide un anexo; el estado del reporte se deriva del conjunto.
+  static revisarAnexo = async (req, res) => {
+    try {
+      const ctx = getPartidoCtx(req);
+      if (ctx.error) return res.status(ctx.error).json({ message: ctx.message });
+
+      const tipo = String(req.params.tipo ?? "").toUpperCase();
+      if (!TIPOS_EVIDENCIA.includes(tipo)) {
+        return res
+          .status(400)
+          .json({ message: "tipo de evidencia inválido (PLANILLA o FOTO)" });
+      }
+
+      const estado = req.body?.estado;
+      if (!ESTADOS_REVISION.includes(estado)) {
+        return res.status(400).json({
+          message: "estado de revisión inválido (Aprobado o Rechazado)",
+        });
+      }
+
+      const reporte = await EvidenciaModel.getReporte(ctx);
+      if (!reporte) {
+        return res
+          .status(404)
+          .json({ message: "El partido no tiene reporte enviado para revisión." });
+      }
+
+      const actualizado = await EvidenciaModel.revisarEvidencia({
+        ...ctx,
+        tipo,
+        estado,
+      });
+      if (!actualizado) {
+        return res
+          .status(404)
+          .json({ message: "La evidencia no está cargada." });
+      }
+
+      return res.json({
+        tipo: actualizado.tipo,
+        estado_revision: actualizado.estado_revision,
+        revisada: actualizado.revisada,
+        estadoReporte: actualizado.estadoReporte,
+      });
+    } catch (error) {
+      console.log("Error al revisar el anexo de evidencias.", error);
+      return res.status(500).json({ message: "Error interno del servidor" });
+    }
+  };
+
+  // GET /api/partidos/:idCampeonato/:codigo/evidencias/:tipo/archivo
+  // Devuelve el anexo cargado (solo consulta) — roles ADM/GER/REV.
+  static archivo = async (req, res) => {
+    try {
+      const ctx = getPartidoCtx(req);
+      if (ctx.error) return res.status(ctx.error).json({ message: ctx.message });
+
+      const tipo = String(req.params.tipo ?? "").toUpperCase();
+      if (!TIPOS_EVIDENCIA.includes(tipo)) {
+        return res
+          .status(400)
+          .json({ message: "tipo de evidencia inválido (PLANILLA o FOTO)" });
+      }
+
+      const fila = await EvidenciaModel.getArchivo({ ...ctx, tipo });
+      if (!fila?.archivo) {
+        return res
+          .status(404)
+          .json({ message: "La evidencia no está cargada." });
+      }
+
+      res.setHeader(
+        "Content-Type",
+        tipo === "PLANILLA" ? "application/pdf" : "image/jpeg",
+      );
+      res.setHeader(
+        "Content-Disposition",
+        `inline; filename="${fila.nombre_archivo}"`,
+      );
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.send(fila.archivo);
+    } catch (error) {
+      console.log("Error al obtener el archivo de la evidencia.", error);
       return res.status(500).json({ message: "Error interno del servidor" });
     }
   };

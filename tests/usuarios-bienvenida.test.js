@@ -120,7 +120,7 @@ describe("alta de usuario: nivel-rango del árbitro", () => {
       {
         body: {
           ...base,
-          roles: ["ADM"],
+          roles: ["GER"],
           nivel: { categoria: "N", rango: "A" },
         },
       },
@@ -150,7 +150,7 @@ describe("alta de usuario: documento duplicado", () => {
           tipoDocumento: "CC",
           documento: "123",
           email: "juan@ejemplo.test",
-          roles: ["ADM"],
+          roles: ["GER"],
         },
       },
       res,

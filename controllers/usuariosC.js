@@ -4,7 +4,8 @@ import { sendWelcomeEmail } from "../config/mail.js";
 import { normalizarNivel } from "../utils/nivelArbitral.js";
 
 export class UsuarioController {
-  static ROLES_VALIDOS = ["ADM", "GER", "SUP", "ARB", "CNT", "REV"];
+  // El rol ADM no se asigna: sólo existe un ADM y es la cuenta ADMIN.
+  static ROLES_VALIDOS = ["GER", "SUP", "ARB", "CNT", "REV"];
 
   static getAll = async (req, res) => {
     try {
@@ -83,7 +84,8 @@ export class UsuarioController {
         );
       if (!rolesValidos) {
         return res.status(400).json({
-          message: "Rol inválido. Valores permitidos: ADM, GER, SUP, ARB, CNT",
+          message:
+            "Rol inválido. Valores permitidos: GER, SUP, ARB, CNT, REV",
         });
       }
 
@@ -162,6 +164,11 @@ export class UsuarioController {
           .json({ message: "La cuenta ADMIN no se puede modificar." });
       }
       const { email, activo, roles } = req.body;
+      if (Array.isArray(roles) && roles.includes("ADM")) {
+        return res
+          .status(400)
+          .json({ message: "El rol ADM no se puede asignar." });
+      }
       const updatedUsuario = await UsuarioModel.update(
         id,
         email,

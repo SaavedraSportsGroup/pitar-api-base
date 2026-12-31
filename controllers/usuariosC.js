@@ -155,6 +155,12 @@ export class UsuarioController {
   static update = async (req, res) => {
     try {
       const { id } = req.params;
+      // La cuenta ADMIN no se controla desde la API, ni con rol ADM.
+      if (await UsuarioModel.esCuentaAdmin(id)) {
+        return res
+          .status(403)
+          .json({ message: "La cuenta ADMIN no se puede modificar." });
+      }
       const { email, activo, roles } = req.body;
       const updatedUsuario = await UsuarioModel.update(
         id,
@@ -176,6 +182,16 @@ export class UsuarioController {
   static updatePass = async (req, res) => {
     try {
       const { id } = req.params;
+      // La cuenta ADMIN sólo la administra quien la usa: otro ADM/GER no puede
+      // resetearle la contraseña (su cambio propio sigue funcionando).
+      if (
+        (await UsuarioModel.esCuentaAdmin(id)) &&
+        Number(req.user?.id) !== Number(id)
+      ) {
+        return res.status(403).json({
+          message: "La cuenta ADMIN sólo puede cambiar su propia contraseña.",
+        });
+      }
       const { password } = req.body;
       const user = await UsuarioModel.getUserCredentialsById(id);
       if (!user) {
@@ -207,6 +223,12 @@ export class UsuarioController {
   static delete = async (req, res) => {
     try {
       const { id } = req.params;
+
+      if (await UsuarioModel.esCuentaAdmin(id)) {
+        return res
+          .status(403)
+          .json({ message: "La cuenta ADMIN no se puede eliminar." });
+      }
 
       const deletedUsuario = await UsuarioModel.delete(id);
 

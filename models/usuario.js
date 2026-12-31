@@ -4,18 +4,35 @@ import { ArbitroNivelModel } from "./arbitroNivel.js";
 
 export class UsuarioModel {
   static async getAll(q = "") {
-    let query = "SELECT * FROM v_usuarios";
+    // La cuenta de administración (la única con rol ADM) no se expone: no
+    // aparece en el módulo Usuarios ni en el selector de Hoja de Vida, que
+    // consumen este listado.
+    let query = `SELECT * FROM v_usuarios
+       WHERE NOT EXISTS (
+         SELECT 1 FROM v_usuarios_roles vr
+          WHERE vr.id_usuario = v_usuarios.id AND vr.codigo_rol = 'ADM'
+       )`;
     const queryParams = [];
 
     // Si hay un término de búsqueda, agregar condiciones WHERE
     if (q && q.trim() !== "") {
       const searchTerm = `%${q.trim()}%`;
-      query += ` WHERE username LIKE ? OR email LIKE ? OR nombre LIKE ?`;
+      query += ` AND (username LIKE ? OR email LIKE ? OR nombre LIKE ?)`;
       queryParams.push(searchTerm, searchTerm, searchTerm);
     }
 
     const [rows] = await db.pitar.query(query, queryParams);
     return rows;
+  }
+
+  // La cuenta de administración es la que tiene el rol ADM (hoy sólo ADMIN):
+  // no se puede modificar ni eliminar, ni siquiera con rol ADM.
+  static async esCuentaAdmin(id) {
+    const [rows] = await db.pitar.query(
+      "SELECT 1 AS es_admin FROM v_usuarios_roles WHERE id_usuario = ? AND codigo_rol = 'ADM' LIMIT 1",
+      [id],
+    );
+    return rows.length > 0;
   }
 
   static async getById(id) {

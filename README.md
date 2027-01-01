@@ -32,6 +32,8 @@ Environment Variables** (producción). Ver `.env.example` para la lista completa
 | `APP_URL` | URL del frontend, usada en el enlace de recuperación de contraseña |
 | `MAIL_HOST` / `MAIL_PORT` / `MAIL_SECURE` / `MAIL_USER` / `MAIL_PASS` / `MAIL_FROM` | SMTP para los correos de bienvenida y de recuperación |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Credenciales Web Push para notificaciones al dispositivo; sin las tres no se envían push |
+| `SISCAMP_SSO_SECRET` | Secreto compartido (≥ 32 caracteres, el mismo de SISCAMP) para firmar el pase `?acceso=` del enlace de resultados; sin él los enlaces siguen saliendo por parámetros legacy |
+| `SISCAMP_RESULTADOS_URL` | URL base de `partido-terminado.php` en SISCAMP (opcional; por defecto `http://localhost/siscamp_new/partido-terminado.php`) |
 
 ## Pruebas
 

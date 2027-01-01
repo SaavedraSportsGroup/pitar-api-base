@@ -119,6 +119,9 @@ beforeEach(async () => {
   vi.clearAllMocks();
   delete process.env.SISCAMP_REF_SECRET;
   delete process.env.SISCAMP_RESULTADOS_URL;
+  // El .env local (cargado por config/db.js) no debe teñir la suite: cada
+  // prueba decide si hay secreto SSO.
+  delete process.env.SISCAMP_SSO_SECRET;
   evidencias.getPartidoInfo.mockResolvedValue(PARTIDO);
   evidencias.listarPorPartido.mockResolvedValue([]);
   evidencias.resultadoSubido.mockResolvedValue(false);
@@ -158,6 +161,7 @@ beforeEach(async () => {
 afterEach(() => {
   delete process.env.SISCAMP_REF_SECRET;
   delete process.env.SISCAMP_RESULTADOS_URL;
+  delete process.env.SISCAMP_SSO_SECRET;
 });
 
 describe("GET /api/partidos/:id/partidos/:codigo/evidencias", () => {
@@ -606,6 +610,54 @@ describe("servicio SISCAMP — enlace de resultados", () => {
     expect(legacy).toBe(
       "https://siscamp.saavedrasportsgroup.com/partido-terminado.php?codPartido=MAYM01&idCamp=26&idCat=11&idGrupo=190&quick=1",
     );
+  });
+});
+
+describe("pase SSO hacia SISCAMP (?acceso=)", () => {
+  const verificar = (url) => {
+    const token = new URL(url).searchParams.get("acceso");
+    expect(token).toBeTruthy();
+    const [body, firma] = token.split(".");
+    const esperada = crypto
+      .createHmac("sha256", process.env.SISCAMP_SSO_SECRET)
+      .update(body)
+      .digest("base64url");
+    expect(firma).toBe(esperada);
+    return JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+  };
+
+  it("un ARB actuante recibe el pase con su identificador", async () => {
+    process.env.SISCAMP_SSO_SECRET = "s".repeat(32);
+    evidencias.getActuante.mockResolvedValue([
+      { estado_confirmacion: "Confirmado" },
+    ]);
+
+    const res = await listar(entrar(ARB, ["ARB"]));
+
+    expect(res.status).toBe(200);
+    const payload = verificar(res.body.resultadosUrl);
+    expect(payload).toMatchObject({
+      v: 1,
+      c: 26,
+      p: "MAYM01",
+      rol: "ARB",
+      a: "arb9",
+    });
+    expect(payload.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    expect(payload.exp).toBeLessThanOrEqual(
+      Math.floor(Date.now() / 1000) + 300,
+    );
+  });
+
+  it("un ADM recibe el pase sin identificador de árbitro", async () => {
+    process.env.SISCAMP_SSO_SECRET = "s".repeat(32);
+
+    const res = await listar(entrar(ADM, ["ADM"]));
+
+    expect(res.status).toBe(200);
+    const payload = verificar(res.body.resultadosUrl);
+    expect(payload.rol).toBe("ADM");
+    expect(payload).not.toHaveProperty("a");
   });
 });
 

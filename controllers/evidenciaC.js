@@ -39,6 +39,11 @@ const getPartidoCtx = (req) => {
 const rolesDe = (req) =>
   Array.isArray(req.user?.roleCodes) ? req.user.roleCodes : [];
 
+// Rol con el que se emite el pase de acceso a SISCAMP: ADM > GER > ARB.
+const ROLES_ACCESO = ["ADM", "GER", "ARB"];
+const rolAccesoDe = (req) =>
+  ROLES_ACCESO.find((code) => rolesDe(req).includes(code)) ?? null;
+
 // REV reads the attachments of any match from the Evidencias module.
 const esLectorPrivilegiado = (req) =>
   rolesDe(req).some((code) => ["ADM", "GER", "SUP", "REV"].includes(code));
@@ -162,6 +167,7 @@ export class EvidenciaController {
         };
       });
 
+      const rolAcceso = rolAccesoDe(req);
       return res.json({
         resultadoSubido: Boolean(resultadoSubido),
         resultadosUrl: construirUrlResultados({
@@ -169,6 +175,8 @@ export class EvidenciaController {
           idCat: partido.id_cat,
           idGrupo: partido.id_grupo,
           codigo: partido.codigo,
+          rol: rolAcceso,
+          arbitro: rolAcceso === "ARB" ? req.user?.username : null,
         }),
         evidencias,
         reporteEnviado: Boolean(reporte),

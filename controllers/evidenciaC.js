@@ -39,6 +39,8 @@ const REEMPLAZO_SOLO_DEVUELTOS_MESSAGE =
 const CORREGIR_DEVUELTOS_MESSAGE =
   "Corrige los archivos devueltos antes de reenviar el reporte.";
 const REENVIO_MESSAGE = "Reporte de actuación reenviado para revisión";
+const EN_PLANILLA_MESSAGE =
+  "El partido ya está en una planilla para pago; no se puede cambiar la revisión.";
 
 const leerMotivo = (req) => String(req.body?.motivo ?? "").trim();
 
@@ -478,6 +480,9 @@ export class EvidenciaController {
           .status(409)
           .json({ message: REVISION_DEVUELTA_MESSAGE });
       }
+      if (await EvidenciaModel.tienePagoEnPlanilla(ctx)) {
+        return res.status(409).json({ message: EN_PLANILLA_MESSAGE });
+      }
 
       const actualizado = await EvidenciaModel.revisarEvidencia({
         ...ctx,
@@ -586,6 +591,9 @@ export class EvidenciaController {
         return res
           .status(409)
           .json({ message: "El reporte de actuación ya fue revisado." });
+      }
+      if (await EvidenciaModel.tienePagoEnPlanilla(ctx)) {
+        return res.status(409).json({ message: EN_PLANILLA_MESSAGE });
       }
 
       const actualizado = await EvidenciaModel.revisarReporte({

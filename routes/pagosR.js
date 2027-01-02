@@ -43,9 +43,16 @@ pagosRouter.put("/tarifas", AuthMiddleware, canManagePagos, PagoController.guard
 pagosRouter.get("/pendientes", AuthMiddleware, canReadPagos, PagoController.listarPendientes);
 pagosRouter.get("/empleado/:idEmpleado", AuthMiddleware, canReadPagoEmpleado, requireOwnEmpleadoParam("idEmpleado"), PagoController.listarPorEmpleado);
 pagosRouter.get("/", AuthMiddleware, canReadPagos, PagoController.listarPagos);
+pagosRouter.get("/habilitados", AuthMiddleware, canReadPagos, PagoController.listarHabilitados);
 
-// Report and mark as paid (S11).
-pagosRouter.patch("/actuaciones/:idPartidosArbitro/reporte", AuthMiddleware, canManagePagos, PagoController.reportar);
-pagosRouter.patch("/:idPago/pago", AuthMiddleware, canManagePagos, PagoController.marcarPagado);
+// Planilla para pago: agrupa los partidos a pagar en una fecha y cierra con
+// pago total o parcial; el CNT marca después lo que realmente se pagó.
+pagosRouter.get("/planillas", AuthMiddleware, canReadPagos, PagoController.listarPlanillas);
+pagosRouter.post("/planillas", AuthMiddleware, canManagePagos, PagoController.crearPlanilla);
+pagosRouter.get("/planillas/:idPlanilla", AuthMiddleware, canReadPagos, PagoController.getPlanilla);
+pagosRouter.get("/planillas/:idPlanilla/archivo", AuthMiddleware, canReadPagos, PagoController.descargarPlanilla);
+pagosRouter.patch("/planillas/:idPlanilla/pago-total", AuthMiddleware, canManagePagos, PagoController.pagoTotalPlanilla);
+pagosRouter.patch("/planillas/:idPlanilla/pago-parcial", AuthMiddleware, canManagePagos, PagoController.pagoParcialPlanilla);
+pagosRouter.patch("/planillas/:idPlanilla/anular", AuthMiddleware, canManagePagos, PagoController.anularPlanilla);
 
 export default pagosRouter;

@@ -12,6 +12,7 @@ const { evidencias, usuarios, pool } = vi.hoisted(() => ({
     listarPorPartido: vi.fn(),
     upsertEvidencia: vi.fn(),
     getReporte: vi.fn(),
+    tienePagoEnPlanilla: vi.fn(),
     crearReporte: vi.fn(),
     revisarReporte: vi.fn(),
     revisarEvidencia: vi.fn(),
@@ -92,6 +93,7 @@ const getArchivo = (token, tipo) =>
 beforeEach(() => {
   vi.clearAllMocks();
   evidencias.getReporte.mockResolvedValue({ id: 1, estado: "EnRevision" });
+  evidencias.tienePagoEnPlanilla.mockResolvedValue(false);
   evidencias.getReportesDeCampeonato.mockResolvedValue([]);
   evidencias.getArchivo.mockResolvedValue(undefined);
   evidencias.revisarEvidencia.mockResolvedValue(null);
@@ -361,6 +363,20 @@ describe("PATCH /api/partidos/:id/:codigo/evidencias/:tipo/revision", () => {
     expect(evidencias.revisarEvidencia).not.toHaveBeenCalled();
   });
 
+  it("409 si el partido ya está en una planilla para pago", async () => {
+    evidencias.tienePagoEnPlanilla.mockResolvedValue(true);
+    const token = entrar(REV, ["REV"]);
+
+    const res = await revisarAnexo(token, "FOTO", { estado: "Aprobado" });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({
+      message:
+        "El partido ya está en una planilla para pago; no se puede cambiar la revisión.",
+    });
+    expect(evidencias.revisarEvidencia).not.toHaveBeenCalled();
+  });
+
   it("404 si el partido no tiene reporte o el anexo no está cargado", async () => {
     const token = entrar(ADM, ["ADM"]);
 
@@ -375,6 +391,7 @@ describe("PATCH /api/partidos/:id/:codigo/evidencias/:tipo/revision", () => {
     expect(evidencias.revisarEvidencia).not.toHaveBeenCalled();
 
     evidencias.getReporte.mockResolvedValue({ id: 1, estado: "EnRevision" });
+  evidencias.tienePagoEnPlanilla.mockResolvedValue(false);
     evidencias.revisarEvidencia.mockResolvedValue(null);
     const sinAnexo = await revisarAnexo(token, "FOTO", {
       estado: "Aprobado",

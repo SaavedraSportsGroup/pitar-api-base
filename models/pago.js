@@ -147,6 +147,10 @@ const PENDIENTE_SELECT = `
   JOIN empleados e ON e.id = pa.id_arbitro_act
   LEFT JOIN arbitros_nivel an ON an.id_empleado = pa.id_arbitro_act
   LEFT JOIN pagos pg ON pg.id_partidos_arbitro = pa.id
+  JOIN partido_reportes pr
+    ON pr.id_campeonato = pa.id_campeonato
+   AND pr.codigo_partido = pa.codigo_partido
+   AND pr.estado = 'Aprobado'
   LEFT JOIN tarifas_pago tc
     ON tc.id_campeonato = pa.id_campeonato
    AND tc.id_funcion = pa.id_funcion
@@ -167,6 +171,15 @@ const PENDIENTE_SELECT = `
   WHERE p.Estado = 'Jugado'
     AND pa.id_arbitro_act IS NOT NULL
     AND pg.id IS NULL
+    AND EXISTS (
+      SELECT 1
+        FROM partidos_arbitros pa1
+        JOIN arbitros_funciones af1 ON af1.id = pa1.id_funcion
+       WHERE pa1.id_campeonato = pa.id_campeonato
+         AND pa1.codigo_partido = pa.codigo_partido
+         AND af1.codigo = 'R1'
+         AND pa1.id_arbitro_act IS NOT NULL
+    )
 `;
 
 // S10: a persisted payment, read from its own snapshots (S7). Nothing here
@@ -190,13 +203,40 @@ const PAGO_SELECT = `
   ,   af.nombre                        AS funcionNombre
   ,   pg.valor                         AS valor
   ,   pg.estado                        AS estado
+  ,   pg.id_planilla                   AS idPlanilla
+  ,   DATE_FORMAT(pl.fecha_pago, '%Y-%m-%d')               AS fechaPlanilla
+  ,   pl.estado                        AS estadoPlanilla
   ,   DATE_FORMAT(pg.fecha_reporte, '%Y-%m-%d %H:%i:%s')   AS fechaReporte
   ,   DATE_FORMAT(pg.fecha_pago, '%Y-%m-%d %H:%i:%s')      AS fechaPago
   FROM pagos pg
   LEFT JOIN empleados e ON e.id = pg.id_empleado
   LEFT JOIN arbitros_funciones af ON af.id = pg.id_funcion
   LEFT JOIN bdsiscamp.campeonatos c ON c.IdCamp = pg.id_campeonato
+  LEFT JOIN planillas_pago pl ON pl.id = pg.id_planilla
 `;
+
+// Planilla para pago: cabecera + totales de los pagos que agrupa.
+const PLANILLA_SELECT = `
+  SELECT
+      pl.id                            AS idPlanilla
+  ,   DATE_FORMAT(pl.fecha_pago, '%Y-%m-%d')               AS fechaPago
+  ,   pl.estado                        AS estado
+  ,   pl.id_empleado_crea              AS idEmpleadoCrea
+  ,   DATE_FORMAT(pl.fecha_creacion, '%Y-%m-%d %H:%i:%s')  AS fechaCreacion
+  ,   DATE_FORMAT(pl.fecha_cierre, '%Y-%m-%d %H:%i:%s')    AS fechaCierre
+  ,   COUNT(DISTINCT CONCAT(pg.id_campeonato, '-', pg.codigo_partido)) AS partidos
+  ,   COUNT(pg.id)                     AS actuaciones
+  ,   COALESCE(SUM(pg.valor), 0)       AS total
+  FROM planillas_pago pl
+  LEFT JOIN pagos pg ON pg.id_planilla = pl.id
+`;
+
+const mapPlanilla = (row) => ({
+  ...row,
+  partidos: Number(row.partidos),
+  actuaciones: Number(row.actuaciones),
+  total: numero(row.total),
+});
 
 // Everything the report transition needs to decide, in one round trip: the
 // actuación itself, the match state and the payment that may already exist.
@@ -411,6 +451,230 @@ export class PagoModel {
     return numero(rows[0]?.valor ?? null);
   }
 
+  // Partidos habilitados para pago agrupados por partido: actuaciones jugadas
+  // con evidencias Aprobadas, R1 presente y sin pago.
+  static async listarHabilitados(filtros = {}) {
+    const filas = await this.listarPendientes(filtros);
+    const porPartido = new Map();
+    for (const fila of filas) {
+      const clave = `${fila.idCampeonato}-${fila.codigoPartido}`;
+      if (!porPartido.has(clave)) {
+        porPartido.set(clave, {
+          idCampeonato: fila.idCampeonato,
+          campeonato: fila.campeonato,
+          codigoPartido: fila.codigoPartido,
+          fecha: fila.fecha,
+          hora: fila.hora,
+          actuaciones: [],
+          total: 0,
+        });
+      }
+      const grupo = porPartido.get(clave);
+      grupo.actuaciones.push({
+        idPartidosArbitro: fila.idPartidosArbitro,
+        idEmpleado: fila.idEmpleado,
+        empleadoNombre: fila.empleadoNombre,
+        idFuncion: fila.idFuncion,
+        funcionCodigo: fila.funcionCodigo,
+        funcionNombre: fila.funcionNombre,
+        nivel: fila.nivel,
+        valor: fila.valor,
+        origenTarifa: fila.origenTarifa,
+      });
+      grupo.total += fila.valor ?? 0;
+    }
+    return [...porPartido.values()];
+  }
+
+  static async listarPlanillas() {
+    const [rows] = await db.pitar.query(
+      `${PLANILLA_SELECT}
+       GROUP BY pl.id
+       ORDER BY pl.fecha_pago DESC, pl.id DESC`,
+    );
+    return rows.map(mapPlanilla);
+  }
+
+  static async getPlanilla(idPlanilla) {
+    const [rows] = await db.pitar.query(
+      `${PLANILLA_SELECT}
+       WHERE pl.id = ?
+       GROUP BY pl.id`,
+      [idPlanilla],
+    );
+    return rows.length ? mapPlanilla(rows[0]) : undefined;
+  }
+
+  static async detallePlanilla(idPlanilla) {
+    const [rows] = await db.pitar.query(
+      `${PAGO_SELECT} WHERE pg.id_planilla = ?
+       ORDER BY pg.codigo_partido, af.orden`,
+      [idPlanilla],
+    );
+    return rows.map(mapPago);
+  }
+
+  // Filas de la planilla con los datos bancarios del empleado para el Excel.
+  static async filasPlanillaPago(idPlanilla) {
+    const [rows] = await db.pitar.query(
+      `SELECT
+          pg.id                              AS idPago
+      ,   pg.id_campeonato                   AS idCampeonato
+      ,   c.Nomcamp                          AS campeonato
+      ,   pg.codigo_partido                  AS codigoPartido
+      ,   DATE_FORMAT(pg.fecha_partido, '%Y-%m-%d') AS fechaPartido
+      ,   pg.id_funcion                      AS idFuncion
+      ,   pg.funcion_codigo                  AS funcionCodigo
+      ,   af.nombre                          AS funcionNombre
+      ,   pg.id_empleado                     AS idEmpleado
+      ,   CONCAT(e.nombres, ' ', e.apellidos) AS empleadoNombre
+      ,   e.documento                        AS documento
+      ,   ef.entidad_financiera              AS entidadFinanciera
+      ,   b.nombre                           AS banco
+      ,   ef.tipo_cuenta                     AS tipoCuenta
+      ,   ef.numero_cuenta                   AS numeroCuenta
+      ,   pg.valor                           AS valor
+      ,   pg.estado                          AS estado
+      FROM pagos pg
+      LEFT JOIN empleados e ON e.id = pg.id_empleado
+      LEFT JOIN empleados_financiero ef ON ef.id_empleado = pg.id_empleado
+      LEFT JOIN bancos b ON b.id = ef.id_banco
+      LEFT JOIN arbitros_funciones af ON af.id = pg.id_funcion
+      LEFT JOIN bdsiscamp.campeonatos c ON c.IdCamp = pg.id_campeonato
+      WHERE pg.id_planilla = ?
+      ORDER BY pg.codigo_partido, af.orden, pg.id`,
+      [idPlanilla],
+    );
+    return rows.map((row) => ({ ...row, valor: numero(row.valor) }));
+  }
+
+  // Crea la planilla Abierta con los partidos dados y marca sus actuaciones
+  // como REPORTADO (una fila de pago por actuación). Cada partido debe tener al
+  // menos una actuación habilitada: sin evidencias aprobadas, sin R1 o ya
+  // pagado/en planilla no entra.
+  static async crearPlanilla({ fechaPago, idEmpleadoCrea, partidos }) {
+    const habilitadas = new Map();
+    for (const partido of partidos) {
+      const filas = await this.listarPendientes({
+        idCampeonato: partido.idCampeonato,
+      });
+      const delPartido = filas.filter(
+        (fila) => fila.codigoPartido === partido.codigoPartido,
+      );
+      if (delPartido.length === 0) {
+        throw new PagoError("PARTIDO_NO_HABILITADO", {
+          codigoPartido: partido.codigoPartido,
+        });
+      }
+      habilitadas.set(
+        `${partido.idCampeonato}-${partido.codigoPartido}`,
+        delPartido,
+      );
+    }
+
+    const [alta] = await db.pitar.execute(
+      `INSERT INTO planillas_pago (fecha_pago, id_empleado_crea)
+       VALUES (?, ?)`,
+      [fechaPago, idEmpleadoCrea ?? null],
+    );
+    const idPlanilla = alta.insertId;
+
+    for (const filas of habilitadas.values()) {
+      for (const fila of filas) {
+        await this.reportar(fila.idPartidosArbitro);
+        await db.pitar.execute(
+          "UPDATE pagos SET id_planilla = ? WHERE id_partidos_arbitro = ?",
+          [idPlanilla, fila.idPartidosArbitro],
+        );
+      }
+    }
+    return this.getPlanilla(idPlanilla);
+  }
+
+  // Pago total: todo lo reportado en la planilla pasa a PAGADO y la planilla se
+  // cierra como Pagada.
+  static async pagoTotalPlanilla(idPlanilla) {
+    const planilla = await this.getPlanilla(idPlanilla);
+    if (!planilla) throw new PagoError("PLANILLA_NO_ENCONTRADA");
+    if (planilla.estado !== "Abierta") throw new PagoError("PLANILLA_CERRADA");
+
+    await db.pitar.execute(
+      `UPDATE pagos
+          SET estado = 'PAGADO', fecha_pago = CURRENT_TIMESTAMP
+        WHERE id_planilla = ? AND estado = 'REPORTADO'`,
+      [idPlanilla],
+    );
+    await db.pitar.execute(
+      `UPDATE planillas_pago
+          SET estado = 'Pagada', fecha_cierre = CURRENT_TIMESTAMP
+        WHERE id = ? AND estado = 'Abierta'`,
+      [idPlanilla],
+    );
+    return this.getPlanilla(idPlanilla);
+  }
+
+  // Pago parcial: los partidos marcados como NO pagados se liberan (se borra su
+  // fila REPORTADO y vuelven a quedar habilitados para otra planilla); el resto
+  // pasa a PAGADO. La planilla se cierra como Parcial y guarda sólo lo pagado.
+  static async pagoParcialPlanilla(idPlanilla, noPagados) {
+    const planilla = await this.getPlanilla(idPlanilla);
+    if (!planilla) throw new PagoError("PLANILLA_NO_ENCONTRADA");
+    if (planilla.estado !== "Abierta") throw new PagoError("PLANILLA_CERRADA");
+
+    const detalle = await this.detallePlanilla(idPlanilla);
+    const claves = new Set(
+      detalle.map((pago) => `${pago.idCampeonato}-${pago.codigoPartido}`),
+    );
+    const liberar = noPagados.map((p) => `${p.idCampeonato}-${p.codigoPartido}`);
+    if (liberar.length === 0) throw new PagoError("NO_PAGADOS_VACIO");
+    for (const clave of liberar) {
+      if (!claves.has(clave)) throw new PagoError("NO_PAGADO_AJENO");
+    }
+    if (new Set(liberar).size >= claves.size) {
+      throw new PagoError("PARCIAL_SIN_PAGADOS");
+    }
+
+    for (const partido of noPagados) {
+      await db.pitar.execute(
+        `DELETE FROM pagos
+          WHERE id_planilla = ? AND id_campeonato = ? AND codigo_partido = ?
+            AND estado = 'REPORTADO'`,
+        [idPlanilla, partido.idCampeonato, partido.codigoPartido],
+      );
+    }
+    await db.pitar.execute(
+      `UPDATE pagos
+          SET estado = 'PAGADO', fecha_pago = CURRENT_TIMESTAMP
+        WHERE id_planilla = ? AND estado = 'REPORTADO'`,
+      [idPlanilla],
+    );
+    await db.pitar.execute(
+      `UPDATE planillas_pago
+          SET estado = 'Parcial', fecha_cierre = CURRENT_TIMESTAMP
+        WHERE id = ? AND estado = 'Abierta'`,
+      [idPlanilla],
+    );
+    return this.getPlanilla(idPlanilla);
+  }
+
+  // Anular planilla: sólo si sigue Abierta (sin ningún pago confirmado); libera
+  // todas sus actuaciones habilitándolas para otra planilla.
+  static async anularPlanilla(idPlanilla) {
+    const planilla = await this.getPlanilla(idPlanilla);
+    if (!planilla) throw new PagoError("PLANILLA_NO_ENCONTRADA");
+    if (planilla.estado !== "Abierta") throw new PagoError("PLANILLA_CERRADA");
+
+    await db.pitar.execute(
+      "DELETE FROM pagos WHERE id_planilla = ? AND estado = 'REPORTADO'",
+      [idPlanilla],
+    );
+    await db.pitar.execute(
+      "DELETE FROM planillas_pago WHERE id = ? AND estado = 'Abierta'",
+      [idPlanilla],
+    );
+    return { idPlanilla, anulada: true };
+  }
+
   // S11 report transition: validates the actuación, resolves the tariff and
   // writes the payment in ONE atomic statement (snapshots + estado REPORTADO).
   // The upsert on `uq_pago_actuacion` is what settles a concurrent second report:
@@ -475,25 +739,5 @@ export class PagoModel {
     if (pago.estado === "PAGADO") throw new PagoError("YA_PAGADO");
 
     return pago;
-  }
-
-  // S11 payment transition: REPORTADO → PAGADO with its payment date. A payment
-  // already PAGADO is returned untouched (idempotent: `fecha_pago` is the first
-  // and truthful one). There is no row for PENDIENTE, so NO_REPORTADO only
-  // guards an unexpected stored state.
-  static async marcarPagado(idPago) {
-    const pago = await this.getById(idPago);
-    if (!pago) throw new PagoError("PAGO_NO_ENCONTRADO");
-    if (pago.estado === "PAGADO") return pago;
-    if (pago.estado !== "REPORTADO") throw new PagoError("NO_REPORTADO");
-
-    await db.pitar.execute(
-      `UPDATE pagos
-          SET estado = 'PAGADO', fecha_pago = CURRENT_TIMESTAMP
-        WHERE id = ? AND estado = 'REPORTADO'`,
-      [idPago],
-    );
-
-    return this.getById(idPago);
   }
 }

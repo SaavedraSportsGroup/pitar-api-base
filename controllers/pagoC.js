@@ -1,3 +1,4 @@
+import ExcelJS from "exceljs";
 import { ActuacionModel } from "../models/actuacion.js";
 import { PagoModel } from "../models/pago.js";
 
@@ -20,6 +21,13 @@ const fechaValida = (valor) => {
   const existe =
     d.getFullYear() === anio && d.getMonth() + 1 === mes && d.getDate() === dia;
   return existe ? valor : undefined;
+};
+
+const hoyLocal = () => {
+  const d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
 };
 
 const enteroPositivo = (raw) => {
@@ -86,7 +94,23 @@ const RESPUESTAS = new Map([
     },
   ],
   ["YA_PAGADO", { estado: 409, message: "El pago ya está registrado como pagado." }],
-  ["NO_REPORTADO", { estado: 409, message: "Primero hay que reportar el pago." }],
+  ["PLANILLA_NO_ENCONTRADA", { estado: 404, message: "Planilla no encontrada." }],
+  ["PLANILLA_CERRADA", { estado: 409, message: "La planilla ya está cerrada." }],
+  [
+    "NO_PAGADOS_VACIO",
+    { estado: 400, message: "Debes seleccionar al menos un partido no pagado." },
+  ],
+  [
+    "PARCIAL_SIN_PAGADOS",
+    {
+      estado: 400,
+      message: "El pago parcial debe dejar al menos un partido pagado.",
+    },
+  ],
+  [
+    "NO_PAGADO_AJENO",
+    { estado: 400, message: "El partido seleccionado no está en la planilla." },
+  ],
 ]);
 
 const responderError = (res, error, contexto) => {
@@ -95,6 +119,12 @@ const responderError = (res, error, contexto) => {
   if (error?.code === "SIN_TARIFA") {
     return res.status(422).json({
       message: `No hay tarifa definida para la función ${error.funcionCodigo} ni para el campeonato ${error.idCampeonato}.`,
+    });
+  }
+
+  if (error?.code === "PARTIDO_NO_HABILITADO") {
+    return res.status(409).json({
+      message: `El partido ${error.codigoPartido} no está habilitado para pago.`,
     });
   }
 
@@ -259,7 +289,11 @@ export class PagoController {
         return res.status(404).json({ message: "Empleado no encontrado" });
       }
 
-      return res.json(await PagoModel.listarPorEmpleado(idEmpleado));
+      const [pagos, habilitados] = await Promise.all([
+        PagoModel.listarPorEmpleado(idEmpleado),
+        PagoModel.listarPendientes({ idEmpleado }),
+      ]);
+      return res.json({ pagos, habilitados });
     } catch (error) {
       return responderError(
         res,
@@ -269,31 +303,215 @@ export class PagoController {
     }
   };
 
-  // PATCH /api/pagos/actuaciones/:idPartidosArbitro/reporte
-  static reportar = async (req, res) => {
+  // GET /api/pagos/habilitados — partidos listos para pagar, agrupados por partido.
+  static listarHabilitados = async (req, res) => {
     try {
-      const idPartidosArbitro = enteroPositivo(req.params.idPartidosArbitro);
-      if (!idPartidosArbitro) {
-        return res.status(400).json({ message: "idPartidosArbitro inválido" });
-      }
-
-      return res.json(await PagoModel.reportar(idPartidosArbitro));
+      const { error, filtros } = leerFiltros(req.query);
+      if (error) return res.status(400).json({ message: error });
+      return res.json(await PagoModel.listarHabilitados(filtros));
     } catch (error) {
-      return responderError(res, error, "Error al reportar el pago.");
+      return responderError(res, error, "Error al listar partidos habilitados.");
     }
   };
 
-  // PATCH /api/pagos/:idPago/pago
-  static marcarPagado = async (req, res) => {
+  // POST /api/pagos/planillas — crea la planilla Abierta con los partidos dados.
+  static crearPlanilla = async (req, res) => {
     try {
-      const idPago = enteroPositivo(req.params.idPago);
-      if (!idPago) {
-        return res.status(400).json({ message: "idPago inválido" });
+      const fechaCruda = req.body?.fecha;
+      const fechaPago =
+        fechaCruda == null || fechaCruda === ""
+          ? hoyLocal()
+          : fechaValida(fechaCruda);
+      if (fechaPago === undefined || fechaPago === null) {
+        return res
+          .status(400)
+          .json({ message: "La fecha debe tener formato YYYY-MM-DD" });
       }
 
-      return res.json(await PagoModel.marcarPagado(idPago));
+      const partidos = req.body?.partidos;
+      if (!Array.isArray(partidos) || partidos.length === 0) {
+        return res
+          .status(400)
+          .json({ message: "Debes seleccionar al menos un partido." });
+      }
+      const limpios = [];
+      const vistos = new Set();
+      for (const partido of partidos) {
+        const idCampeonato = enteroPositivo(partido?.idCampeonato);
+        const codigoPartido =
+          typeof partido?.codigoPartido === "string"
+            ? partido.codigoPartido.trim()
+            : "";
+        if (!idCampeonato || !codigoPartido || codigoPartido.length > 7) {
+          return res
+            .status(400)
+            .json({ message: "Partido inválido en la planilla." });
+        }
+        const clave = `${idCampeonato}-${codigoPartido}`;
+        if (vistos.has(clave)) {
+          return res
+            .status(400)
+            .json({ message: "Hay partidos repetidos en la planilla." });
+        }
+        vistos.add(clave);
+        limpios.push({ idCampeonato, codigoPartido });
+      }
+
+      const planilla = await PagoModel.crearPlanilla({
+        fechaPago,
+        idEmpleadoCrea: req.user?.id_empleado ?? null,
+        partidos: limpios,
+      });
+      return res
+        .status(201)
+        .json({ message: "Planilla para pago creada", planilla });
     } catch (error) {
-      return responderError(res, error, "Error al marcar el pago como pagado.");
+      return responderError(res, error, "Error al crear la planilla para pago.");
+    }
+  };
+
+  // GET /api/pagos/planillas
+  static listarPlanillas = async (req, res) => {
+    try {
+      return res.json(await PagoModel.listarPlanillas());
+    } catch (error) {
+      return responderError(res, error, "Error al listar planillas para pago.");
+    }
+  };
+
+  // GET /api/pagos/planillas/:idPlanilla
+  static getPlanilla = async (req, res) => {
+    try {
+      const idPlanilla = enteroPositivo(req.params.idPlanilla);
+      if (!idPlanilla) {
+        return res.status(400).json({ message: "idPlanilla inválido" });
+      }
+      const planilla = await PagoModel.getPlanilla(idPlanilla);
+      if (!planilla) {
+        return res.status(404).json({ message: "Planilla no encontrada." });
+      }
+      const detalle = await PagoModel.detallePlanilla(idPlanilla);
+      return res.json({ planilla, detalle });
+    } catch (error) {
+      return responderError(res, error, "Error al consultar la planilla.");
+    }
+  };
+
+  // GET /api/pagos/planillas/:idPlanilla/archivo — Excel de la planilla.
+  static descargarPlanilla = async (req, res) => {
+    try {
+      const idPlanilla = enteroPositivo(req.params.idPlanilla);
+      if (!idPlanilla) {
+        return res.status(400).json({ message: "idPlanilla inválido" });
+      }
+      const planilla = await PagoModel.getPlanilla(idPlanilla);
+      if (!planilla) {
+        return res.status(404).json({ message: "Planilla no encontrada." });
+      }
+      const filas = await PagoModel.filasPlanillaPago(idPlanilla);
+
+      const libro = new ExcelJS.Workbook();
+      const hoja = libro.addWorksheet("Planilla");
+      hoja.columns = [
+        { header: "Campeonato", key: "campeonato", width: 28 },
+        { header: "Partido", key: "codigoPartido", width: 12 },
+        { header: "Fecha del partido", key: "fechaPartido", width: 16 },
+        { header: "Función", key: "funcionCodigo", width: 10 },
+        { header: "Árbitro", key: "empleadoNombre", width: 32 },
+        { header: "Documento", key: "documento", width: 16 },
+        { header: "Banco", key: "banco", width: 22 },
+        { header: "Entidad", key: "entidadFinanciera", width: 22 },
+        { header: "Tipo de cuenta", key: "tipoCuenta", width: 16 },
+        { header: "Número de cuenta", key: "numeroCuenta", width: 22 },
+        { header: "Valor", key: "valor", width: 14 },
+      ];
+      filas.forEach((fila) => hoja.addRow(fila));
+      const total = filas.reduce((suma, fila) => suma + (fila.valor ?? 0), 0);
+      const filaTotal = hoja.addRow({});
+      filaTotal.getCell(10).value = "Total";
+      filaTotal.getCell(11).value = total;
+
+      const buffer = Buffer.from(await libro.xlsx.writeBuffer());
+      res.setHeader(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      );
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="planilla-pago-${planilla.idPlanilla}-${planilla.fechaPago}.xlsx"`,
+      );
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.send(buffer);
+    } catch (error) {
+      return responderError(res, error, "Error al generar el Excel de la planilla.");
+    }
+  };
+
+  // PATCH /api/pagos/planillas/:idPlanilla/pago-total
+  static pagoTotalPlanilla = async (req, res) => {
+    try {
+      const idPlanilla = enteroPositivo(req.params.idPlanilla);
+      if (!idPlanilla) {
+        return res.status(400).json({ message: "idPlanilla inválido" });
+      }
+      const planilla = await PagoModel.pagoTotalPlanilla(idPlanilla);
+      return res.json({
+        message: "Planilla pagada en su totalidad",
+        planilla,
+      });
+    } catch (error) {
+      return responderError(res, error, "Error al registrar el pago total.");
+    }
+  };
+
+  // PATCH /api/pagos/planillas/:idPlanilla/pago-parcial { noPagados: [...] }
+  static pagoParcialPlanilla = async (req, res) => {
+    try {
+      const idPlanilla = enteroPositivo(req.params.idPlanilla);
+      if (!idPlanilla) {
+        return res.status(400).json({ message: "idPlanilla inválido" });
+      }
+      const noPagados = req.body?.noPagados;
+      if (!Array.isArray(noPagados) || noPagados.length === 0) {
+        return res.status(400).json({
+          message: "Debes seleccionar al menos un partido no pagado.",
+        });
+      }
+      const limpios = [];
+      for (const partido of noPagados) {
+        const idCampeonato = enteroPositivo(partido?.idCampeonato);
+        const codigoPartido =
+          typeof partido?.codigoPartido === "string"
+            ? partido.codigoPartido.trim()
+            : "";
+        if (!idCampeonato || !codigoPartido || codigoPartido.length > 7) {
+          return res
+            .status(400)
+            .json({ message: "Partido inválido en la planilla." });
+        }
+        limpios.push({ idCampeonato, codigoPartido });
+      }
+      const planilla = await PagoModel.pagoParcialPlanilla(idPlanilla, limpios);
+      return res.json({
+        message: "Planilla cerrada con pago parcial",
+        planilla,
+      });
+    } catch (error) {
+      return responderError(res, error, "Error al registrar el pago parcial.");
+    }
+  };
+
+  // PATCH /api/pagos/planillas/:idPlanilla/anular
+  static anularPlanilla = async (req, res) => {
+    try {
+      const idPlanilla = enteroPositivo(req.params.idPlanilla);
+      if (!idPlanilla) {
+        return res.status(400).json({ message: "idPlanilla inválido" });
+      }
+      const anulada = await PagoModel.anularPlanilla(idPlanilla);
+      return res.json({ message: "Planilla anulada", ...anulada });
+    } catch (error) {
+      return responderError(res, error, "Error al anular la planilla.");
     }
   };
 }

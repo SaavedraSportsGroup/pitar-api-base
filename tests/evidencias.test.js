@@ -22,6 +22,7 @@ const {
     upsertEvidencia: vi.fn(),
     getArchivo: vi.fn(),
     getReporte: vi.fn(),
+    tienePagoEnPlanilla: vi.fn(),
     crearReporte: vi.fn(),
     reenviarReporte: vi.fn(),
     revisarReporte: vi.fn(),
@@ -373,6 +374,7 @@ describe("POST /api/partidos/:id/:codigo/evidencias", () => {
 
   it("409 bloqueado si el reporte ya fue enviado para revisión", async () => {
     evidencias.getReporte.mockResolvedValue({ id: 1, estado: "EnRevision" });
+  evidencias.tienePagoEnPlanilla.mockResolvedValue(false);
     const token = entrar(ADM, ["ADM"]);
 
     const res = await subir(token, "PLANILLA", PDF, "application/pdf", "scan.pdf");
@@ -698,6 +700,7 @@ describe("POST /api/partidos/:id/:codigo/evidencias/reporte", () => {
 describe("PATCH /api/partidos/:id/:codigo/evidencias/revision", () => {
   it("un REV aprueba o rechaza el reporte", async () => {
     evidencias.getReporte.mockResolvedValue({ id: 1, estado: "EnRevision" });
+  evidencias.tienePagoEnPlanilla.mockResolvedValue(false);
     const token = entrar(REV, ["REV"]);
 
     const res = await revisar(token, {

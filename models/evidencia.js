@@ -218,6 +218,19 @@ export class EvidenciaModel {
     return rows[0];
   }
 
+  // Un partido ya incluido en una planilla para pago (Abierta, Pagada o
+  // Parcial) no cambia más su revisión.
+  static async tienePagoEnPlanilla({ idCampeonato, codigoPartido }) {
+    const [rows] = await db.pitar.query(
+      `SELECT 1
+         FROM pagos
+        WHERE id_campeonato = ? AND codigo_partido = ? AND id_planilla IS NOT NULL
+        LIMIT 1`,
+      [idCampeonato, codigoPartido],
+    );
+    return rows.length > 0;
+  }
+
   static async getPartidoInfo({ idCampeonato, codigoPartido }) {
     const [rows] = await db.siscamp.query(
       `SELECT

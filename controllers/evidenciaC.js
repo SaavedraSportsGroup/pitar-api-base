@@ -66,10 +66,24 @@ const esActuanteConfirmado = async (ctx, idEmpleado) => {
   );
 };
 
-const nombreEvidencia = (tipo, { idCampeonato, codigoPartido }) => {
+// La planilla se guarda como PDF (tal cual) o como JPEG (recomprimida), así que
+// la extensión del nombre guardado dice con qué Content-Type se sirve después.
+const extensionEvidencia = (tipo, mimetype) =>
+  tipo === "PLANILLA" && mimetype === "application/pdf" ? "pdf" : "jpg";
+
+const contentTypeDe = (nombreArchivo) =>
+  String(nombreArchivo ?? "").toLowerCase().endsWith(".pdf")
+    ? "application/pdf"
+    : "image/jpeg";
+
+const nombreEvidencia = (
+  tipo,
+  { idCampeonato, codigoPartido },
+  extension = "jpg",
+) => {
   const codigo = String(codigoPartido).replace(/[^A-Za-z0-9_-]/g, "");
   return tipo === "PLANILLA"
-    ? `planilla-${idCampeonato}-${codigo}.pdf`
+    ? `planilla-${idCampeonato}-${codigo}.${extension}`
     : `foto-${idCampeonato}-${codigo}.jpg`;
 };
 
@@ -231,23 +245,17 @@ export class EvidenciaController {
       }
 
       let archivo = req.file.buffer;
-      if (tipo === "PLANILLA") {
-        if (req.file.mimetype !== "application/pdf") {
-          return res
-            .status(400)
-            .json({ message: "Solo se permiten archivos PDF" });
-        }
+      const mimetype = req.file.mimetype;
+      const esPlanilla = tipo === "PLANILLA";
+      if (esPlanilla && mimetype === "application/pdf") {
+        // La planilla en PDF se guarda tal cual; el límite es de entrada.
         if (archivo.length > MAX_EVIDENCIA_SIZE) {
           return res
             .status(413)
             .json({ message: "El archivo supera el límite de 1 MB" });
         }
-      } else {
-        if (!ALLOWED_FOTO_MIMES.includes(req.file.mimetype)) {
-          return res.status(400).json({
-            message: "Solo se permiten imágenes JPG, PNG, WEBP o GIF",
-          });
-        }
+      } else if (ALLOWED_FOTO_MIMES.includes(mimetype)) {
+        // La foto y la planilla en imagen se recomprimen a JPEG ≤ 1 MB.
         try {
           archivo = await comprimirFotoEvidencia(archivo);
         } catch {
@@ -260,12 +268,22 @@ export class EvidenciaController {
             .status(413)
             .json({ message: "La imagen supera el límite de 1 MB" });
         }
+      } else {
+        return res.status(400).json({
+          message: esPlanilla
+            ? "Solo se permiten archivos PDF o imágenes JPG, PNG, WEBP o GIF"
+            : "Solo se permiten imágenes JPG, PNG, WEBP o GIF",
+        });
       }
 
       const evidencia = await EvidenciaModel.upsertEvidencia({
         ...ctx,
         tipo,
-        nombreArchivo: nombreEvidencia(tipo, ctx),
+        nombreArchivo: nombreEvidencia(
+          tipo,
+          ctx,
+          extensionEvidencia(tipo, mimetype),
+        ),
         archivo,
         idEmpleadoSubio: req.user?.id_empleado ?? null,
       });
@@ -425,10 +443,7 @@ export class EvidenciaController {
           .json({ message: "La evidencia no está cargada." });
       }
 
-      res.setHeader(
-        "Content-Type",
-        tipo === "PLANILLA" ? "application/pdf" : "image/jpeg",
-      );
+      res.setHeader("Content-Type", contentTypeDe(fila.nombre_archivo));
       res.setHeader(
         "Content-Disposition",
         `inline; filename="${fila.nombre_archivo}"`,

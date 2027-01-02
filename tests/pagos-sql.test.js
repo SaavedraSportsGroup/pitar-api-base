@@ -37,6 +37,12 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
   // entonces, así un fallo temprano de beforeAll no borra filas ajenas.
   const clavesTarifa = [];
   let tarifasPrevias = [];
+  // Compuerta de pago: R1 actuado y reporte de evidencias Aprobado. El test los
+  // asegura de forma temporal y los devuelve a su estado original en limpiar().
+  let r1Ajuste = null;
+  let reportePrevio = null;
+  let reporteCreado = false;
+  let partidoReporte = null;
 
   const limpiar = async () => {
     if (!db) return;
@@ -62,6 +68,31 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
          ON DUPLICATE KEY UPDATE valor = VALUES(valor)`,
         [fila.id_campeonato, fila.id_funcion, fila.nivel, fila.anio, fila.valor],
       );
+    }
+    if (r1Ajuste) {
+      if (r1Ajuste.previo === "borrar") {
+        await db.pitar.execute("DELETE FROM partidos_arbitros WHERE id = ?", [
+          r1Ajuste.id,
+        ]);
+      } else {
+        await db.pitar.execute(
+          "UPDATE partidos_arbitros SET id_arbitro_act = NULL WHERE id = ?",
+          [r1Ajuste.id],
+        );
+      }
+    }
+    if (partidoReporte) {
+      if (reporteCreado) {
+        await db.pitar.execute(
+          "DELETE FROM partido_reportes WHERE id_campeonato = ? AND codigo_partido = ?",
+          [partidoReporte.idCampeonato, partidoReporte.codigo],
+        );
+      } else if (reportePrevio && reportePrevio.estado !== "Aprobado") {
+        await db.pitar.execute(
+          "UPDATE partido_reportes SET estado = ? WHERE id = ?",
+          [reportePrevio.estado, reportePrevio.id],
+        );
+      }
     }
   };
 
@@ -129,6 +160,56 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
       [idFuncion, partido.idCampeonato],
     );
     tarifasPrevias = previas;
+
+    // R1 actuado: si el partido tiene fila de R1 sin actuante se le asigna uno
+    // (y se restaura a NULL); si no existe, se crea (y se borra en limpiar).
+    partidoReporte = partido;
+    const [[r1]] = await db.pitar.query(
+      `SELECT pa.id, pa.id_arbitro_act
+         FROM partidos_arbitros pa
+         JOIN arbitros_funciones af ON af.id = pa.id_funcion
+        WHERE pa.id_campeonato = ? AND pa.codigo_partido = ? AND af.codigo = 'R1'`,
+      [partido.idCampeonato, partido.codigo],
+    );
+    if (r1) {
+      if (r1.id_arbitro_act == null) {
+        r1Ajuste = { id: r1.id, previo: "null" };
+        await db.pitar.execute(
+          "UPDATE partidos_arbitros SET id_arbitro_act = ? WHERE id = ?",
+          [idEmpleado, r1.id],
+        );
+      }
+    } else {
+      const [altaR1] = await db.pitar.execute(
+        `INSERT INTO partidos_arbitros
+           (id_campeonato, codigo_partido, id_funcion, id_arbitro_des, id_arbitro_act,
+            fecha_creacion, fecha_actualizacion)
+         SELECT ?, ?, id, ?, ?, NOW(), NOW() FROM arbitros_funciones WHERE codigo = 'R1'`,
+        [partido.idCampeonato, partido.codigo, idEmpleado, idEmpleado],
+      );
+      r1Ajuste = { id: altaR1.insertId, previo: "borrar" };
+    }
+
+    // Reporte de evidencias Aprobado.
+    const [[reporte]] = await db.pitar.query(
+      "SELECT id, estado FROM partido_reportes WHERE id_campeonato = ? AND codigo_partido = ?",
+      [partido.idCampeonato, partido.codigo],
+    );
+    if (reporte) {
+      reportePrevio = reporte;
+      if (reporte.estado !== "Aprobado") {
+        await db.pitar.execute(
+          "UPDATE partido_reportes SET estado = 'Aprobado' WHERE id = ?",
+          [reporte.id],
+        );
+      }
+    } else {
+      reporteCreado = true;
+      await db.pitar.execute(
+        "INSERT INTO partido_reportes (id_campeonato, codigo_partido, estado) VALUES (?, ?, 'Aprobado')",
+        [partido.idCampeonato, partido.codigo],
+      );
+    }
 
     // The actuación that will feed the pending list. Only the PITAR schema is
     // written; the match itself is only read from SISCAMP.

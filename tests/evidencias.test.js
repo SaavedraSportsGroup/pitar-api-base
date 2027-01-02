@@ -22,7 +22,9 @@ const {
     upsertEvidencia: vi.fn(),
     getArchivo: vi.fn(),
     getReporte: vi.fn(),
+    tienePagoEnPlanilla: vi.fn(),
     crearReporte: vi.fn(),
+    reenviarReporte: vi.fn(),
     revisarReporte: vi.fn(),
     getPartidoInfo: vi.fn(),
     resultadoSubido: vi.fn(),
@@ -176,6 +178,8 @@ describe("GET /api/partidos/:id/partidos/:codigo/evidencias", () => {
         id_empleado_subio: 9,
         revisada: false,
         estado_revision: "Aprobado",
+        motivo_rechazo: null,
+        fecha_revision: null,
         bytes: 1200,
       },
     ]);
@@ -197,6 +201,8 @@ describe("GET /api/partidos/:id/partidos/:codigo/evidencias", () => {
         id_empleado_subio: 9,
         revisada: false,
         estado_revision: "Aprobado",
+        motivo_rechazo: null,
+        fecha_revision: null,
         bytes: 1200,
       },
       {
@@ -207,6 +213,8 @@ describe("GET /api/partidos/:id/partidos/:codigo/evidencias", () => {
         id_empleado_subio: null,
         revisada: false,
         estado_revision: null,
+        motivo_rechazo: null,
+        fecha_revision: null,
         bytes: null,
       },
     ]);
@@ -366,6 +374,7 @@ describe("POST /api/partidos/:id/:codigo/evidencias", () => {
 
   it("409 bloqueado si el reporte ya fue enviado para revisión", async () => {
     evidencias.getReporte.mockResolvedValue({ id: 1, estado: "EnRevision" });
+  evidencias.tienePagoEnPlanilla.mockResolvedValue(false);
     const token = entrar(ADM, ["ADM"]);
 
     const res = await subir(token, "PLANILLA", PDF, "application/pdf", "scan.pdf");
@@ -448,6 +457,73 @@ describe("POST /api/partidos/:id/:codigo/evidencias", () => {
       message: "Solo se permiten imágenes JPG, PNG, WEBP o GIF",
     });
     expect(evidencias.upsertEvidencia).not.toHaveBeenCalled();
+  });
+});
+
+describe("devolución de la revisión — reemplazo del archivo rechazado y reenvío", () => {
+  const planillaRechazada = {
+    tipo: "PLANILLA",
+    estado_revision: "Rechazado",
+    motivo_rechazo: "La planilla no se lee",
+    revisada: true,
+  };
+  const fotoAprobada = {
+    tipo: "FOTO",
+    estado_revision: "Aprobado",
+    motivo_rechazo: null,
+    revisada: true,
+  };
+
+  it("solo deja reemplazar el archivo rechazado y luego reenvía a revisión", async () => {
+    evidencias.getReporte.mockResolvedValue({ id: 1, estado: "Rechazado" });
+    evidencias.listarPorPartido.mockResolvedValue([
+      planillaRechazada,
+      fotoAprobada,
+    ]);
+    const token = entrar(ADM, ["ADM"]);
+
+    const buena = await subir(
+      token,
+      "PLANILLA",
+      pngChico,
+      "image/png",
+      "scan.png",
+    );
+    expect(buena.status).toBe(201);
+
+    const aprobada = await subir(token, "FOTO", pngChico, "image/png", "f.png");
+    expect(aprobada.status).toBe(409);
+    expect(aprobada.body).toEqual({
+      message: "Solo se pueden reemplazar los archivos devueltos por el revisor.",
+    });
+
+    // Reenvío con un archivo aún rechazado: 409 con el mensaje de corrección.
+    evidencias.resultadoSubido.mockResolvedValue(true);
+    const sinCorregir = await enviarReporte(token);
+    expect(sinCorregir.status).toBe(409);
+    expect(sinCorregir.body).toEqual({
+      message: "Corrige los archivos devueltos antes de reenviar el reporte.",
+    });
+
+    evidencias.listarPorPartido.mockResolvedValue([
+      { ...planillaRechazada, estado_revision: "Pendiente", motivo_rechazo: null },
+      fotoAprobada,
+    ]);
+    evidencias.reenviarReporte.mockResolvedValue({
+      id: 1,
+      estado: "EnRevision",
+    });
+    const reenvio = await enviarReporte(token);
+    expect(reenvio.status).toBe(201);
+    expect(reenvio.body.message).toBe(
+      "Reporte de actuación reenviado para revisión",
+    );
+    expect(evidencias.reenviarReporte).toHaveBeenCalledWith({
+      idCampeonato: 26,
+      codigoPartido: "MAYM01",
+      idEmpleadoEnvio: null,
+    });
+    expect(evidencias.crearReporte).not.toHaveBeenCalled();
   });
 });
 
@@ -624,9 +700,13 @@ describe("POST /api/partidos/:id/:codigo/evidencias/reporte", () => {
 describe("PATCH /api/partidos/:id/:codigo/evidencias/revision", () => {
   it("un REV aprueba o rechaza el reporte", async () => {
     evidencias.getReporte.mockResolvedValue({ id: 1, estado: "EnRevision" });
+  evidencias.tienePagoEnPlanilla.mockResolvedValue(false);
     const token = entrar(REV, ["REV"]);
 
-    const res = await revisar(token, { estado: "Rechazado" });
+    const res = await revisar(token, {
+      estado: "Rechazado",
+      motivo: "La foto no se lee",
+    });
 
     expect(res.status).toBe(200);
     expect(res.body.estado).toBe("Aprobado");
@@ -634,7 +714,16 @@ describe("PATCH /api/partidos/:id/:codigo/evidencias/revision", () => {
       idCampeonato: 26,
       codigoPartido: "MAYM01",
       estado: "Rechazado",
+      motivo: "La foto no se lee",
     });
+
+    evidencias.revisarReporte.mockClear();
+    const sinMotivo = await revisar(token, { estado: "Rechazado" });
+    expect(sinMotivo.status).toBe(400);
+    expect(sinMotivo.body).toEqual({
+      message: "El motivo del rechazo es obligatorio.",
+    });
+    expect(evidencias.revisarReporte).not.toHaveBeenCalled();
   });
 
   it("400 con estado fuera del catálogo y 409 si ya fue revisado", async () => {
@@ -648,10 +737,10 @@ describe("PATCH /api/partidos/:id/:codigo/evidencias/revision", () => {
     expect(evidencias.getReporte).not.toHaveBeenCalled();
 
     evidencias.getReporte.mockResolvedValue({ id: 1, estado: "Aprobado" });
-    const repetido = await revisar(token, { estado: "Aprobado" });
+    const repetido = await revisar(token, { estado: "Rechazado", motivo: "x" });
     expect(repetido.status).toBe(409);
     expect(repetido.body).toEqual({
-      message: "El reporte de actuación ya fue revisado.",
+      message: "La revisión ya fue aprobada; no se puede cambiar.",
     });
     expect(evidencias.revisarReporte).not.toHaveBeenCalled();
   });
@@ -948,9 +1037,9 @@ describe("modelo — SQL de evidencias contra pool falso", () => {
     expect(actualizado.estado).toBe("Aprobado");
     const [sqlEvidencias, paramsEvidencias] = pool.execute.mock.calls[2];
     expect(sqlEvidencias.replace(/\s+/g, " ")).toContain(
-      "UPDATE partido_evidencias SET revisada = 1, estado_revision = ?",
+      "UPDATE partido_evidencias SET revisada = 1, estado_revision = ?, motivo_rechazo = ?",
     );
-    expect(paramsEvidencias).toEqual(["Aprobado", 26, "MAYM01"]);
+    expect(paramsEvidencias).toEqual(["Aprobado", null, 26, "MAYM01"]);
   });
 });
 
@@ -1001,6 +1090,13 @@ describe("estado de evidencias en Mis Partidos", () => {
     expect(consulta).toContain("LEFT JOIN partido_reportes pr");
     expect(consulta).toContain("pr.id_campeonato = pa.id_campeonato");
     expect(consulta).toContain("pr.estado AS estado_evidencias");
+    // Estado de pago del partido: habilitado solo con evidencias aprobadas.
+    expect(consulta).toContain("END AS estado_pago");
+    expect(consulta).toContain("WHEN pr.estado <> 'Aprobado' THEN NULL");
+    expect(consulta).toContain("THEN 'EN_PLANILLA'");
+    expect(consulta).toContain("THEN 'PAGADO'");
+    expect(consulta).toContain("af1.codigo = 'R1'");
+    expect(consulta).toContain("THEN 'HABILITADO'");
   });
 
   it("el rol REV es asignable y destinatario de la notificación", async () => {

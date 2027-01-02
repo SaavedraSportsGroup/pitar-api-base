@@ -1,4 +1,5 @@
 import { CampeonatoModel } from "../models/campeonato.js";
+import { EvidenciaModel } from "../models/evidencia.js";
 
 const invalidId = (raw) => {
   const n = Number(raw);
@@ -43,7 +44,9 @@ export class CampeonatoController {
     }
   };
 
-  // GET /api/evidencias/campeonatos/:id/partidos  → only played (Jugado) matches
+  // GET /api/evidencias/campeonatos/:id/partidos
+  // Cola del REV: solo partidos Jugado con reporte EnRevision (por defecto);
+  // `?estado=historial` devuelve los ya revisados (Aprobado/Rechazado).
   static getPartidosJugados = async (req, res) => {
     try {
       const { id } = req.params;
@@ -56,8 +59,27 @@ export class CampeonatoController {
         return res.status(404).json({ message: "Campeonato no encontrado" });
       }
 
-      const partidos = await CampeonatoModel.partidosJugadosDe(Number(id));
-      return res.json(partidos);
+      const idCampeonato = Number(id);
+      const historial = req.query.estado === "historial";
+      const [partidos, reportes] = await Promise.all([
+        CampeonatoModel.partidosJugadosDe(idCampeonato),
+        EvidenciaModel.getReportesDeCampeonato(idCampeonato),
+      ]);
+      const estadoPorCodigo = new Map(
+        reportes.map((fila) => [fila.codigo_partido, fila.estado]),
+      );
+      const visible = historial
+        ? (estado) => estado === "Aprobado" || estado === "Rechazado"
+        : (estado) => estado === "EnRevision";
+
+      return res.json(
+        partidos
+          .filter((partido) => visible(estadoPorCodigo.get(partido.codigo)))
+          .map((partido) => ({
+            ...partido,
+            estado_evidencias: estadoPorCodigo.get(partido.codigo),
+          })),
+      );
     } catch (error) {
       console.log("Error al obtener partidos jugados.", error);
       return res.status(500).json({ message: "Error interno del servidor" });

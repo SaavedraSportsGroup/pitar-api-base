@@ -28,8 +28,15 @@ const { pagos } = vi.hoisted(() => ({
     listarPendientes: vi.fn(),
     listarPagos: vi.fn(),
     listarPorEmpleado: vi.fn(),
-    reportar: vi.fn(),
-    marcarPagado: vi.fn(),
+    listarHabilitados: vi.fn(),
+    listarPlanillas: vi.fn(),
+    crearPlanilla: vi.fn(),
+    getPlanilla: vi.fn(),
+    detallePlanilla: vi.fn(),
+    filasPlanillaPago: vi.fn(),
+    pagoTotalPlanilla: vi.fn(),
+    pagoParcialPlanilla: vi.fn(),
+    anularPlanilla: vi.fn(),
   },
 }));
 
@@ -155,8 +162,14 @@ describe("autorización de /api/pagos", () => {
       () => request(app).put("/api/pagos/tarifas").send({ idFuncion: 1, valor: 45000 }),
       () => request(app).get("/api/pagos/pendientes"),
       () => request(app).get("/api/pagos"),
-      () => request(app).patch("/api/pagos/actuaciones/42/reporte"),
-      () => request(app).patch("/api/pagos/7/pago"),
+      () => request(app).get("/api/pagos/habilitados"),
+      () => request(app).get("/api/pagos/planillas"),
+      () => request(app).post("/api/pagos/planillas").send({}),
+      () => request(app).get("/api/pagos/planillas/1"),
+      () => request(app).get("/api/pagos/planillas/1/archivo"),
+      () => request(app).patch("/api/pagos/planillas/1/pago-total"),
+      () => request(app).patch("/api/pagos/planillas/1/pago-parcial").send({}),
+      () => request(app).patch("/api/pagos/planillas/1/anular"),
     ];
 
     for (const pedir of peticiones) {
@@ -169,24 +182,25 @@ describe("autorización de /api/pagos", () => {
     expect(pagos.guardarTarifa).not.toHaveBeenCalled();
     expect(pagos.listarPendientes).not.toHaveBeenCalled();
     expect(pagos.listarPagos).not.toHaveBeenCalled();
-    expect(pagos.reportar).not.toHaveBeenCalled();
-    expect(pagos.marcarPagado).not.toHaveBeenCalled();
+    expect(pagos.listarHabilitados).not.toHaveBeenCalled();
+    expect(pagos.crearPlanilla).not.toHaveBeenCalled();
   });
 
-  it("GER y SUP leen el tablero pero no reportan ni marcan pagado", async () => {
+  it("GER y SUP leen el tablero pero no crean ni cierran planillas", async () => {
     const token = entrar(GER);
 
     const lectura = await request(app)
       .get("/api/pagos")
       .set("Authorization", `Bearer ${token}`);
     const escritura = await request(app)
-      .patch("/api/pagos/7/pago")
-      .set("Authorization", `Bearer ${token}`);
+      .post("/api/pagos/planillas")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ fecha: "2026-12-01", partidos: [{ idCampeonato: 26, codigoPartido: "MAYM01" }] });
 
     expect(lectura.status).toBe(200);
     expect(escritura.status).toBe(403);
     expect(escritura.body).toEqual({ message: DENY_MESSAGE });
-    expect(pagos.marcarPagado).not.toHaveBeenCalled();
+    expect(pagos.crearPlanilla).not.toHaveBeenCalled();
   });
 });
 
@@ -203,8 +217,9 @@ describe("GET /api/pagos/empleado/:idEmpleado", () => {
     expect(pagos.listarPorEmpleado).not.toHaveBeenCalled();
   });
 
-  it("ARB lee sus propios pagos", async () => {
+  it("ARB lee sus propios pagos y sus partidos habilitados", async () => {
     pagos.listarPorEmpleado.mockResolvedValue([pago({ idPago: 7 })]);
+    pagos.listarPendientes.mockResolvedValue([]);
     const token = entrar(ARB);
 
     const res = await request(app)
@@ -212,13 +227,16 @@ describe("GET /api/pagos/empleado/:idEmpleado", () => {
       .set("Authorization", `Bearer ${token}`);
 
     expect(res.status).toBe(200);
-    expect(res.body).toHaveLength(1);
-    expect(res.body[0].idPago).toBe(7);
+    expect(res.body.pagos).toHaveLength(1);
+    expect(res.body.pagos[0].idPago).toBe(7);
+    expect(res.body.habilitados).toEqual([]);
     expect(pagos.listarPorEmpleado).toHaveBeenCalledWith(9);
+    expect(pagos.listarPendientes).toHaveBeenCalledWith({ idEmpleado: 9 });
   });
 
   it("CNT consulta los pagos de cualquier empleado", async () => {
     pagos.listarPorEmpleado.mockResolvedValue([pago({ idEmpleado: 77 })]);
+    pagos.listarPendientes.mockResolvedValue([]);
     const token = entrar(CNT);
 
     const res = await request(app)
@@ -226,6 +244,7 @@ describe("GET /api/pagos/empleado/:idEmpleado", () => {
       .set("Authorization", `Bearer ${token}`);
 
     expect(res.status).toBe(200);
+    expect(res.body.pagos).toHaveLength(1);
     expect(pagos.listarPorEmpleado).toHaveBeenCalledWith(77);
   });
 
@@ -835,158 +854,240 @@ describe("GET /api/pagos", () => {
   });
 });
 
-describe("PATCH /api/pagos/actuaciones/:idPartidosArbitro/reporte", () => {
-  it("reporta el pago y devuelve el registro guardado", async () => {
-    pagos.reportar.mockResolvedValue(pago({ idPago: 7, estado: "REPORTADO" }));
+describe("planilla para pago", () => {
+  const planilla = (overrides = {}) => ({
+    idPlanilla: 5,
+    fechaPago: "2026-12-01",
+    estado: "Abierta",
+    partidos: 2,
+    actuaciones: 3,
+    total: 180000,
+    ...overrides,
+  });
+
+  it("GET /habilitados devuelve los partidos agrupados y traslada los filtros", async () => {
+    pagos.listarHabilitados.mockResolvedValue([
+      { idCampeonato: 26, codigoPartido: "MAYM01", actuaciones: [], total: 0 },
+    ]);
     const token = entrar(CNT);
 
     const res = await request(app)
-      .patch("/api/pagos/actuaciones/42/reporte")
+      .get("/api/pagos/habilitados?idCampeonato=26&desde=2026-12-01&hasta=2026-12-31")
       .set("Authorization", `Bearer ${token}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.idPago).toBe(7);
-    expect(res.body.estado).toBe("REPORTADO");
-    expect(res.body.fechaReporte).toBe("2026-11-30 08:00:00");
-    expect(pagos.reportar).toHaveBeenCalledWith(42);
-  });
-
-  it("responde 400 con un id de actuación inválido", async () => {
-    const token = entrar(CNT);
-
-    const res = await request(app)
-      .patch("/api/pagos/actuaciones/0/reporte")
-      .set("Authorization", `Bearer ${token}`);
-
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({ message: "idPartidosArbitro inválido" });
-    expect(pagos.reportar).not.toHaveBeenCalled();
-  });
-
-  it("responde 404 cuando la actuación no existe", async () => {
-    pagos.reportar.mockRejectedValue(falla("ACTUACION_NO_ENCONTRADA"));
-    const token = entrar(CNT);
-
-    const res = await request(app)
-      .patch("/api/pagos/actuaciones/42/reporte")
-      .set("Authorization", `Bearer ${token}`);
-
-    expect(res.status).toBe(404);
-    expect(res.body).toEqual({ message: "Actuación no encontrada." });
-  });
-
-  it("responde 409 cuando el partido no fue jugado o no hubo actuante", async () => {
-    pagos.reportar.mockRejectedValue(falla("NO_PAGABLE"));
-    const token = entrar(CNT);
-
-    const res = await request(app)
-      .patch("/api/pagos/actuaciones/42/reporte")
-      .set("Authorization", `Bearer ${token}`);
-
-    expect(res.status).toBe(409);
-    expect(res.body).toEqual({
-      message: "Sólo se paga lo que el árbitro actuó en un partido jugado.",
+    expect(res.body).toHaveLength(1);
+    expect(pagos.listarHabilitados).toHaveBeenCalledWith({
+      desde: "2026-12-01",
+      hasta: "2026-12-31",
+      idCampeonato: 26,
+      idEmpleado: null,
     });
   });
 
-  it("responde 409 al intentar re-reportar un pago ya pagado", async () => {
-    pagos.reportar.mockRejectedValue(falla("YA_PAGADO"));
-    const token = entrar(ADM);
-
-    const res = await request(app)
-      .patch("/api/pagos/actuaciones/42/reporte")
-      .set("Authorization", `Bearer ${token}`);
-
-    expect(res.status).toBe(409);
-    expect(res.body).toEqual({ message: "El pago ya está registrado como pagado." });
-  });
-
-  it("responde 422 cuando no hay tarifa definida", async () => {
-    pagos.reportar.mockRejectedValue(
-      falla("SIN_TARIFA", { funcionCodigo: "L1", idCampeonato: 26 }),
-    );
+  it("POST /planillas crea la planilla con los partidos y la fecha", async () => {
+    pagos.crearPlanilla.mockResolvedValue(planilla());
     const token = entrar(CNT);
 
     const res = await request(app)
-      .patch("/api/pagos/actuaciones/42/reporte")
-      .set("Authorization", `Bearer ${token}`);
+      .post("/api/pagos/planillas")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        fecha: "2026-12-01",
+        partidos: [{ idCampeonato: 26, codigoPartido: "MAYM01" }],
+      });
 
-    expect(res.status).toBe(422);
-    expect(res.body).toEqual({
-      message:
-        "No hay tarifa definida para la función L1 ni para el campeonato 26.",
+    expect(res.status).toBe(201);
+    expect(res.body.message).toBe("Planilla para pago creada");
+    expect(res.body.planilla.idPlanilla).toBe(5);
+    expect(pagos.crearPlanilla).toHaveBeenCalledWith({
+      fechaPago: "2026-12-01",
+      idEmpleadoCrea: 55,
+      partidos: [{ idCampeonato: 26, codigoPartido: "MAYM01" }],
     });
   });
-});
 
-describe("PATCH /api/pagos/:idPago/pago", () => {
-  it("marca pagado un reporte y fija la fecha de pago", async () => {
-    pagos.marcarPagado.mockResolvedValue(
-      pago({ estado: "PAGADO", fechaPago: "2026-12-01 09:00:00" }),
+  it("POST /planillas valida la entrada", async () => {
+    const token = entrar(CNT);
+    const peticion = (body) =>
+      request(app)
+        .post("/api/pagos/planillas")
+        .set("Authorization", `Bearer ${token}`)
+        .send(body);
+
+    const sinPartidos = await peticion({ fecha: "2026-12-01", partidos: [] });
+    expect(sinPartidos.status).toBe(400);
+    expect(sinPartidos.body).toEqual({
+      message: "Debes seleccionar al menos un partido.",
+    });
+
+    const fechaMala = await peticion({
+      fecha: "2026-02-30",
+      partidos: [{ idCampeonato: 26, codigoPartido: "MAYM01" }],
+    });
+    expect(fechaMala.status).toBe(400);
+    expect(fechaMala.body).toEqual({
+      message: "La fecha debe tener formato YYYY-MM-DD",
+    });
+
+    const repetidos = await peticion({
+      fecha: "2026-12-01",
+      partidos: [
+        { idCampeonato: 26, codigoPartido: "MAYM01" },
+        { idCampeonato: 26, codigoPartido: "MAYM01" },
+      ],
+    });
+    expect(repetidos.status).toBe(400);
+    expect(repetidos.body).toEqual({
+      message: "Hay partidos repetidos en la planilla.",
+    });
+
+    pagos.crearPlanilla.mockRejectedValue(
+      falla("PARTIDO_NO_HABILITADO", { codigoPartido: "MAYM01" }),
     );
+    const noHabilitado = await peticion({
+      fecha: "2026-12-01",
+      partidos: [{ idCampeonato: 26, codigoPartido: "MAYM01" }],
+    });
+    expect(noHabilitado.status).toBe(409);
+    expect(noHabilitado.body).toEqual({
+      message: "El partido MAYM01 no está habilitado para pago.",
+    });
+  });
+
+  it("GET /planillas lista y /:id devuelve la planilla con su detalle", async () => {
+    pagos.listarPlanillas.mockResolvedValue([planilla()]);
+    pagos.getPlanilla.mockResolvedValue(planilla());
+    pagos.detallePlanilla.mockResolvedValue([pago({ idPago: 7 })]);
+    const token = entrar(GER);
+
+    const lista = await request(app)
+      .get("/api/pagos/planillas")
+      .set("Authorization", `Bearer ${token}`);
+    expect(lista.status).toBe(200);
+    expect(lista.body[0].idPlanilla).toBe(5);
+
+    const detalle = await request(app)
+      .get("/api/pagos/planillas/5")
+      .set("Authorization", `Bearer ${token}`);
+    expect(detalle.status).toBe(200);
+    expect(detalle.body.planilla.estado).toBe("Abierta");
+    expect(detalle.body.detalle).toHaveLength(1);
+
+    pagos.getPlanilla.mockResolvedValue(undefined);
+    const noExiste = await request(app)
+      .get("/api/pagos/planillas/99")
+      .set("Authorization", `Bearer ${token}`);
+    expect(noExiste.status).toBe(404);
+    expect(noExiste.body).toEqual({ message: "Planilla no encontrada." });
+  });
+
+  it("GET /planillas/:id/archivo devuelve el Excel como descarga", async () => {
+    pagos.getPlanilla.mockResolvedValue(planilla());
+    pagos.filasPlanillaPago.mockResolvedValue([
+      {
+        idPago: 7,
+        campeonato: "Mayores",
+        codigoPartido: "MAYM01",
+        fechaPartido: "2026-11-20",
+        funcionCodigo: "R1",
+        funcionNombre: "Primer árbitro",
+        empleadoNombre: "Juan Pérez",
+        documento: "123",
+        banco: "Bancolombia",
+        entidadFinanciera: null,
+        tipoCuenta: "Ahorros",
+        numeroCuenta: "456",
+        valor: 90000,
+        estado: "REPORTADO",
+      },
+    ]);
     const token = entrar(CNT);
 
     const res = await request(app)
-      .patch("/api/pagos/7/pago")
+      .get("/api/pagos/planillas/5/archivo")
       .set("Authorization", `Bearer ${token}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.estado).toBe("PAGADO");
-    expect(res.body.fechaPago).toBe("2026-12-01 09:00:00");
-    expect(pagos.marcarPagado).toHaveBeenCalledWith(7);
+    expect(res.headers["content-type"]).toContain("spreadsheetml");
+    expect(res.headers["content-disposition"]).toContain(
+      'attachment; filename="planilla-pago-5-2026-12-01.xlsx"',
+    );
+    expect(Number(res.headers["content-length"])).toBeGreaterThan(0);
   });
 
-  it("es idempotente: un pago ya pagado conserva su fecha de pago", async () => {
-    const yaPagado = pago({ estado: "PAGADO", fechaPago: "2026-12-01 09:00:00" });
-    pagos.marcarPagado.mockResolvedValue(yaPagado);
-    const token = entrar(ADM);
-
-    const primera = await request(app)
-      .patch("/api/pagos/7/pago")
-      .set("Authorization", `Bearer ${token}`);
-    const segunda = await request(app)
-      .patch("/api/pagos/7/pago")
-      .set("Authorization", `Bearer ${token}`);
-
-    expect(primera.status).toBe(200);
-    expect(segunda.status).toBe(200);
-    expect(segunda.body).toEqual(primera.body);
-    expect(segunda.body.fechaPago).toBe("2026-12-01 09:00:00");
-  });
-
-  it("responde 404 cuando el pago no existe", async () => {
-    pagos.marcarPagado.mockRejectedValue(falla("PAGO_NO_ENCONTRADO"));
+  it("PATCH /planillas/:id/pago-total cierra la planilla como Pagada", async () => {
+    pagos.pagoTotalPlanilla.mockResolvedValue(planilla({ estado: "Pagada" }));
     const token = entrar(CNT);
 
     const res = await request(app)
-      .patch("/api/pagos/404/pago")
+      .patch("/api/pagos/planillas/5/pago-total")
       .set("Authorization", `Bearer ${token}`);
 
-    expect(res.status).toBe(404);
-    expect(res.body).toEqual({ message: "Pago no encontrado." });
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe("Planilla pagada en su totalidad");
+    expect(res.body.planilla.estado).toBe("Pagada");
+    expect(pagos.pagoTotalPlanilla).toHaveBeenCalledWith(5);
+
+    pagos.pagoTotalPlanilla.mockRejectedValue(falla("PLANILLA_CERRADA"));
+    const cerrada = await request(app)
+      .patch("/api/pagos/planillas/5/pago-total")
+      .set("Authorization", `Bearer ${token}`);
+    expect(cerrada.status).toBe(409);
+    expect(cerrada.body).toEqual({ message: "La planilla ya está cerrada." });
   });
 
-  it("responde 409 cuando todavía no hay reporte", async () => {
-    pagos.marcarPagado.mockRejectedValue(falla("NO_REPORTADO"));
+  it("PATCH /planillas/:id/pago-parcial exige los partidos NO pagados", async () => {
+    pagos.pagoParcialPlanilla.mockResolvedValue(planilla({ estado: "Parcial" }));
+    const token = entrar(CNT);
+    const peticion = (body) =>
+      request(app)
+        .patch("/api/pagos/planillas/5/pago-parcial")
+        .set("Authorization", `Bearer ${token}`)
+        .send(body);
+
+    const vacio = await peticion({ noPagados: [] });
+    expect(vacio.status).toBe(400);
+    expect(vacio.body).toEqual({
+      message: "Debes seleccionar al menos un partido no pagado.",
+    });
+
+    const res = await peticion({
+      noPagados: [{ idCampeonato: 26, codigoPartido: "MAYM02" }],
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.message).toBe("Planilla cerrada con pago parcial");
+    expect(res.body.planilla.estado).toBe("Parcial");
+    expect(pagos.pagoParcialPlanilla).toHaveBeenCalledWith(5, [
+      { idCampeonato: 26, codigoPartido: "MAYM02" },
+    ]);
+
+    pagos.pagoParcialPlanilla.mockRejectedValue(falla("PARCIAL_SIN_PAGADOS"));
+    const todos = await peticion({
+      noPagados: [{ idCampeonato: 26, codigoPartido: "MAYM01" }],
+    });
+    expect(todos.status).toBe(400);
+    expect(todos.body).toEqual({
+      message: "El pago parcial debe dejar al menos un partido pagado.",
+    });
+  });
+
+  it("PATCH /planillas/:id/anular y errores de planilla inexistente", async () => {
+    pagos.anularPlanilla.mockResolvedValue({ idPlanilla: 5, anulada: true });
     const token = entrar(CNT);
 
     const res = await request(app)
-      .patch("/api/pagos/7/pago")
+      .patch("/api/pagos/planillas/5/anular")
       .set("Authorization", `Bearer ${token}`);
 
-    expect(res.status).toBe(409);
-    expect(res.body).toEqual({ message: "Primero hay que reportar el pago." });
-  });
+    expect(res.status).toBe(200);
+    expect(res.body.anulada).toBe(true);
 
-  it("responde 400 con un id de pago inválido", async () => {
-    const token = entrar(CNT);
-
-    const res = await request(app)
-      .patch("/api/pagos/abc/pago")
+    pagos.anularPlanilla.mockRejectedValue(falla("PLANILLA_NO_ENCONTRADA"));
+    const noExiste = await request(app)
+      .patch("/api/pagos/planillas/99/anular")
       .set("Authorization", `Bearer ${token}`);
-
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({ message: "idPago inválido" });
-    expect(pagos.marcarPagado).not.toHaveBeenCalled();
+    expect(noExiste.status).toBe(404);
+    expect(noExiste.body).toEqual({ message: "Planilla no encontrada." });
   });
 });

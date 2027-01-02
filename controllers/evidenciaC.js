@@ -24,6 +24,26 @@ const ESTADOS_REVISION = Object.freeze(["Aprobado", "Rechazado"]);
 const LOCK_MESSAGE =
   "El reporte de actuación ya fue enviado para revisión; no se pueden modificar las evidencias.";
 
+// Devolución con motivo por archivo: la revisión aprobada es irreversible y el
+// rechazo exige motivo (máx. 300) para que los actuantes sepan qué corregir.
+const REVISION_APROBADA_MESSAGE =
+  "La revisión ya fue aprobada; no se puede cambiar.";
+const REVISION_DEVUELTA_MESSAGE =
+  "La revisión fue devuelta a los actuantes; espera el reenvío.";
+const MOTIVO_OBLIGATORIO_MESSAGE = "El motivo del rechazo es obligatorio.";
+const MOTIVO_LARGO_MESSAGE =
+  "El motivo del rechazo no puede superar 300 caracteres.";
+const MOTIVO_MAX = 300;
+const REEMPLAZO_SOLO_DEVUELTOS_MESSAGE =
+  "Solo se pueden reemplazar los archivos devueltos por el revisor.";
+const CORREGIR_DEVUELTOS_MESSAGE =
+  "Corrige los archivos devueltos antes de reenviar el reporte.";
+const REENVIO_MESSAGE = "Reporte de actuación reenviado para revisión";
+const EN_PLANILLA_MESSAGE =
+  "El partido ya está en una planilla para pago; no se puede cambiar la revisión.";
+
+const leerMotivo = (req) => String(req.body?.motivo ?? "").trim();
+
 const getPartidoCtx = (req) => {
   const idCampeonato = Number(req.params.idCampeonato ?? req.params.id);
   const codigoPartido = String(req.params.codigo ?? "").trim();
@@ -182,6 +202,8 @@ export class EvidenciaController {
           id_empleado_subio: fila?.id_empleado_subio ?? null,
           revisada: Boolean(fila?.revisada),
           estado_revision: fila?.estado_revision ?? null,
+          motivo_rechazo: fila?.motivo_rechazo ?? null,
+          fecha_revision: fila?.fecha_revision ?? null,
           bytes: fila?.bytes ?? null,
         };
       });
@@ -241,8 +263,18 @@ export class EvidenciaController {
       }
 
       const reporte = await EvidenciaModel.getReporte(ctx);
-      if (reporte) {
+      if (reporte && reporte.estado !== "Rechazado") {
         return res.status(409).json({ message: LOCK_MESSAGE });
+      }
+      if (reporte) {
+        // Revisión devuelta: solo se reemplaza el archivo que el revisor rechazó.
+        const filas = await EvidenciaModel.listarPorPartido(ctx);
+        const actual = filas.find((fila) => fila.tipo === tipo);
+        if (!actual || actual.estado_revision !== "Rechazado") {
+          return res
+            .status(409)
+            .json({ message: REEMPLAZO_SOLO_DEVUELTOS_MESSAGE });
+        }
       }
 
       if (!req.file || !req.file.buffer) {
@@ -328,7 +360,7 @@ export class EvidenciaController {
       }
 
       const existente = await EvidenciaModel.getReporte(ctx);
-      if (existente) {
+      if (existente && existente.estado !== "Rechazado") {
         return res.status(409).json({
           message: "El reporte de actuación ya fue enviado para revisión.",
         });
@@ -346,6 +378,29 @@ export class EvidenciaController {
         return res.status(409).json({
           message: "No se puede enviar el reporte hasta cargar todas las evidencias.",
         });
+      }
+      if (
+        existente &&
+        filas.some((fila) => fila.estado_revision === "Rechazado")
+      ) {
+        return res
+          .status(409)
+          .json({ message: CORREGIR_DEVUELTOS_MESSAGE });
+      }
+
+      // Revisión devuelta: el reenvío la devuelve a la cola del REV.
+      if (existente) {
+        const reenviado = await EvidenciaModel.reenviarReporte({
+          ...ctx,
+          idEmpleadoEnvio: req.user?.id_empleado ?? null,
+        });
+        if (!reenviado) {
+          return res.status(409).json({
+            message: "El reporte de actuación ya fue enviado para revisión.",
+          });
+        }
+        notificarRevision(ctx, partido);
+        return res.status(201).json({ message: REENVIO_MESSAGE, reporte: reenviado });
       }
 
       let reporte;
@@ -396,6 +451,18 @@ export class EvidenciaController {
           message: "estado de revisión inválido (Aprobado o Rechazado)",
         });
       }
+      const motivo = leerMotivo(req);
+      if (estado === "Rechazado") {
+        if (!motivo) {
+          return res
+            .status(400)
+            .json({ message: MOTIVO_OBLIGATORIO_MESSAGE });
+        }
+        if (motivo.length > MOTIVO_MAX) {
+          return res.status(400).json({ message: MOTIVO_LARGO_MESSAGE });
+        }
+      }
+      const motivoRechazo = estado === "Rechazado" ? motivo : null;
 
       const reporte = await EvidenciaModel.getReporte(ctx);
       if (!reporte) {
@@ -403,11 +470,25 @@ export class EvidenciaController {
           .status(404)
           .json({ message: "El partido no tiene reporte enviado para revisión." });
       }
+      if (reporte.estado === "Aprobado") {
+        return res
+          .status(409)
+          .json({ message: REVISION_APROBADA_MESSAGE });
+      }
+      if (reporte.estado !== "EnRevision") {
+        return res
+          .status(409)
+          .json({ message: REVISION_DEVUELTA_MESSAGE });
+      }
+      if (await EvidenciaModel.tienePagoEnPlanilla(ctx)) {
+        return res.status(409).json({ message: EN_PLANILLA_MESSAGE });
+      }
 
       const actualizado = await EvidenciaModel.revisarEvidencia({
         ...ctx,
         tipo,
         estado,
+        motivo: motivoRechazo,
       });
       if (!actualizado) {
         return res
@@ -419,6 +500,7 @@ export class EvidenciaController {
         tipo: actualizado.tipo,
         estado_revision: actualizado.estado_revision,
         revisada: actualizado.revisada,
+        motivo_rechazo: actualizado.motivo_rechazo ?? null,
         estadoReporte: actualizado.estadoReporte,
       });
     } catch (error) {
@@ -482,6 +564,17 @@ export class EvidenciaController {
           message: "estado de revisión inválido (Aprobado o Rechazado)",
         });
       }
+      const motivo = leerMotivo(req);
+      if (estado === "Rechazado") {
+        if (!motivo) {
+          return res
+            .status(400)
+            .json({ message: MOTIVO_OBLIGATORIO_MESSAGE });
+        }
+        if (motivo.length > MOTIVO_MAX) {
+          return res.status(400).json({ message: MOTIVO_LARGO_MESSAGE });
+        }
+      }
 
       const reporte = await EvidenciaModel.getReporte(ctx);
       if (!reporte) {
@@ -489,13 +582,25 @@ export class EvidenciaController {
           .status(404)
           .json({ message: "El partido no tiene reporte enviado para revisión." });
       }
+      if (reporte.estado === "Aprobado") {
+        return res
+          .status(409)
+          .json({ message: REVISION_APROBADA_MESSAGE });
+      }
       if (reporte.estado !== "EnRevision") {
         return res
           .status(409)
           .json({ message: "El reporte de actuación ya fue revisado." });
       }
+      if (await EvidenciaModel.tienePagoEnPlanilla(ctx)) {
+        return res.status(409).json({ message: EN_PLANILLA_MESSAGE });
+      }
 
-      const actualizado = await EvidenciaModel.revisarReporte({ ...ctx, estado });
+      const actualizado = await EvidenciaModel.revisarReporte({
+        ...ctx,
+        estado,
+        motivo: estado === "Rechazado" ? motivo : null,
+      });
       if (!actualizado) {
         return res
           .status(409)

@@ -25,6 +25,31 @@ const BASE_SELECT = `
   ,   CONCAT(act_e.nombres, ' ', act_e.apellidos) AS act_nombre
   ,   pa.estado_confirmacion                        AS estado_confirmacion
   ,   pr.estado                                    AS estado_evidencias
+  ,   CASE
+        WHEN pr.estado <> 'Aprobado' THEN NULL
+        WHEN EXISTS (
+          SELECT 1 FROM pagos pg
+           WHERE pg.id_campeonato = pa.id_campeonato
+             AND pg.codigo_partido = pa.codigo_partido
+             AND pg.estado = 'REPORTADO'
+        ) THEN 'EN_PLANILLA'
+        WHEN EXISTS (
+          SELECT 1 FROM pagos pg
+           WHERE pg.id_campeonato = pa.id_campeonato
+             AND pg.codigo_partido = pa.codigo_partido
+             AND pg.estado = 'PAGADO'
+        ) THEN 'PAGADO'
+        WHEN EXISTS (
+          SELECT 1
+            FROM partidos_arbitros pa1
+            JOIN arbitros_funciones af1 ON af1.id = pa1.id_funcion
+           WHERE pa1.id_campeonato = pa.id_campeonato
+             AND pa1.codigo_partido = pa.codigo_partido
+             AND af1.codigo = 'R1'
+             AND pa1.id_arbitro_act IS NOT NULL
+        ) THEN 'HABILITADO'
+        ELSE NULL
+      END                                           AS estado_pago
   FROM partidos_arbitros pa
   JOIN arbitros_funciones af ON af.id = pa.id_funcion
   LEFT JOIN empleados des_e ON des_e.id = pa.id_arbitro_des

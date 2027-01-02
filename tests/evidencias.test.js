@@ -1090,6 +1090,13 @@ describe("estado de evidencias en Mis Partidos", () => {
     expect(consulta).toContain("LEFT JOIN partido_reportes pr");
     expect(consulta).toContain("pr.id_campeonato = pa.id_campeonato");
     expect(consulta).toContain("pr.estado AS estado_evidencias");
+    // Estado de pago del partido: habilitado solo con evidencias aprobadas.
+    expect(consulta).toContain("END AS estado_pago");
+    expect(consulta).toContain("WHEN pr.estado <> 'Aprobado' THEN NULL");
+    expect(consulta).toContain("THEN 'EN_PLANILLA'");
+    expect(consulta).toContain("THEN 'PAGADO'");
+    expect(consulta).toContain("af1.codigo = 'R1'");
+    expect(consulta).toContain("THEN 'HABILITADO'");
   });
 
   it("el rol REV es asignable y destinatario de la notificación", async () => {

@@ -51,6 +51,11 @@ const esLectorPrivilegiado = (req) =>
 const esGestor = (req) =>
   rolesDe(req).some((code) => ["ADM", "GER"].includes(code));
 
+// Quienes pueden leer el archivo de un anexo además del actuante confirmado
+// del partido (que es quien lo cargó).
+const esRevisorDeAnexos = (req) =>
+  rolesDe(req).some((code) => ["ADM", "GER", "REV"].includes(code));
+
 const esActuante = async (ctx, idEmpleado) => {
   if (idEmpleado == null) return false;
   const filas = await EvidenciaModel.getActuante({ ...ctx, idEmpleado });
@@ -423,7 +428,8 @@ export class EvidenciaController {
   };
 
   // GET /api/partidos/:idCampeonato/:codigo/evidencias/:tipo/archivo
-  // Devuelve el anexo cargado (solo consulta) — roles ADM/GER/REV.
+  // Devuelve el anexo cargado (solo consulta) — revisores ADM/GER/REV o el
+  // árbitro actuante confirmado del partido.
   static archivo = async (req, res) => {
     try {
       const ctx = getPartidoCtx(req);
@@ -434,6 +440,13 @@ export class EvidenciaController {
         return res
           .status(400)
           .json({ message: "tipo de evidencia inválido (PLANILLA o FOTO)" });
+      }
+
+      const autorizado =
+        esRevisorDeAnexos(req) ||
+        (await esActuanteConfirmado(ctx, req.user?.id_empleado));
+      if (!autorizado) {
+        return res.status(403).json({ message: DENY_MESSAGE });
       }
 
       const fila = await EvidenciaModel.getArchivo({ ...ctx, tipo });

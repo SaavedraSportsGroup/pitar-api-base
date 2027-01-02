@@ -10,8 +10,10 @@
 // Without that variable the whole file is skipped and the database-free suite
 // stays exactly as it was.
 //
-// Fixtures live only in the PITAR schema and are removed in afterAll. Nothing is
-// written to SISCAMP: the played match is read, never touched.
+// Fixtures live only in the PITAR schema and are removed in afterAll; the
+// pre-existing tariff rows the fixtures overlap (default rows per year) are
+// snapshotted first and restored in afterAll. Nothing is written to SISCAMP:
+// the played match is read, never touched.
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { config as loadEnv } from "dotenv";
 
@@ -34,6 +36,7 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
   const clavesTarifa = [
     { id_campeonato: 0, id_funcion: 0 },
   ];
+  let tarifasPrevias = [];
 
   const limpiar = async () => {
     if (!db) return;
@@ -50,6 +53,14 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
       await db.pitar.execute(
         "DELETE FROM tarifas_pago WHERE id_campeonato = ? AND id_funcion = ?",
         [clave.id_campeonato, clave.id_funcion],
+      );
+    }
+    for (const fila of tarifasPrevias) {
+      await db.pitar.execute(
+        `INSERT INTO tarifas_pago (id_campeonato, id_funcion, nivel, anio, valor)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE valor = VALUES(valor)`,
+        [fila.id_campeonato, fila.id_funcion, fila.nivel, fila.anio, fila.valor],
       );
     }
   };
@@ -77,9 +88,27 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
     }
     anioCampeonato = Number(campeonato.anio);
 
+    // A function with no designation on that match: the development database
+    // already carries real actuaciones and `uq_partido_funcion` rejects a
+    // duplicate.
     const [[funcion]] = await db.pitar.query(
-      "SELECT id FROM arbitros_funciones WHERE ambito = 'PARTIDO' ORDER BY orden LIMIT 1",
+      `SELECT af.id
+         FROM arbitros_funciones af
+        WHERE af.ambito = 'PARTIDO'
+          AND NOT EXISTS (
+            SELECT 1
+              FROM partidos_arbitros pa
+             WHERE pa.id_campeonato = ?
+               AND pa.codigo_partido = ?
+               AND pa.id_funcion = af.id
+          )
+        ORDER BY af.orden
+        LIMIT 1`,
+      [partido.idCampeonato, partido.codigo],
     );
+    if (!funcion) {
+      throw new Error("Ese partido ya tiene todas sus funciones designadas.");
+    }
     const [[empleado]] = await db.pitar.query(
       "SELECT id FROM empleados ORDER BY id LIMIT 1",
     );
@@ -89,6 +118,17 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
     clavesTarifa.length = 0;
     clavesTarifa.push({ id_campeonato: 0, id_funcion: idFuncion });
     clavesTarifa.push({ id_campeonato: partido.idCampeonato, id_funcion: idFuncion });
+
+    // The run deletes these keys, and a populated database already carries
+    // default rows (one per year) for the function: snapshot them first so
+    // afterAll puts back exactly what was there.
+    const [previas] = await db.pitar.query(
+      `SELECT id_campeonato, id_funcion, nivel, anio, valor
+         FROM tarifas_pago
+        WHERE id_funcion = ? AND id_campeonato IN (0, ?)`,
+      [idFuncion, partido.idCampeonato],
+    );
+    tarifasPrevias = previas;
 
     // The actuación that will feed the pending list. Only the PITAR schema is
     // written; the match itself is only read from SISCAMP.

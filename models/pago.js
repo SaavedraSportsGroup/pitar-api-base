@@ -105,6 +105,13 @@ const NIVEL_SQL = `
     END
 `;
 
+// Año de referencia de las tarifas por defecto: el del campeonato
+// (`YEAR(c.Finicio)`). Un partido sin campeonato registrado en SISCAMP o con
+// `Finicio` vacío toma el año de su propia fecha (`v_partidos.Fecha`, el único
+// dato de fecha del partido). Sin ninguna de las dos no hay año y la tarifa no
+// resuelve. Misma expresión en la lista de pendientes y en el reporte.
+const ANIO_REFERENCIA = "COALESCE(YEAR(c.Finicio), YEAR(p.Fecha))";
+
 // S9: an actuación that has not been reported yet. Same derivation as Fase 7
 // (models/actuacion.js): only what SISCAMP marked as played and only who
 // actually acted (`id_arbitro_act`); the designated-without-actuante row is not
@@ -155,7 +162,7 @@ const PENDIENTE_SELECT = `
       WHERE t2.id_campeonato = 0
         AND t2.id_funcion = pa.id_funcion
         AND t2.nivel = ${NIVEL_SQL}
-        AND t2.anio <= YEAR(c.Finicio)
+        AND t2.anio <= ${ANIO_REFERENCIA}
    )
   WHERE p.Estado = 'Jugado'
     AND pa.id_arbitro_act IS NOT NULL
@@ -202,7 +209,7 @@ const ACTUACION_SELECT = `
   ,   pa.id_funcion                           AS idFuncion
   ,   af.codigo                               AS funcionCodigo
   ,   ${NIVEL_SQL}                            AS nivel
-  ,   YEAR(c.Finicio)                         AS anioCampeonato
+  ,   ${ANIO_REFERENCIA}                       AS anioCampeonato
   ,   DATE_FORMAT(p.Fecha, '%Y-%m-%d')        AS fechaPartido
   ,   p.Estado                                AS estadoPartido
   ,   pg.estado                               AS pagoEstado

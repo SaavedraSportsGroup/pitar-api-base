@@ -15,6 +15,8 @@ const SELECT_EVIDENCIAS = `
   ,   id_empleado_subio
   ,   revisada
   ,   estado_revision
+  ,   motivo_rechazo
+  ,   DATE_FORMAT(fecha_revision, '%Y-%m-%d %H:%i:%s') AS fecha_revision
   ,   OCTET_LENGTH(archivo) AS bytes
   FROM partido_evidencias
   WHERE id_campeonato = ? AND codigo_partido = ?
@@ -61,7 +63,9 @@ export class EvidenciaModel {
          id_empleado_subio = VALUES(id_empleado_subio),
          fecha_subida = CURRENT_TIMESTAMP,
          revisada = 0,
-         estado_revision = 'Pendiente'`,
+         estado_revision = 'Pendiente',
+         motivo_rechazo = NULL,
+         fecha_revision = NULL`,
       [
         idCampeonato,
         codigoPartido,
@@ -100,7 +104,7 @@ export class EvidenciaModel {
   // Pasa el reporte de EnRevision a Aprobado/Rechazado y marca `revisada` en
   // todas las evidencias del partido, con su `estado_revision` alineado al del
   // reporte. Devuelve null si ya no estaba EnRevision.
-  static async revisarReporte({ idCampeonato, codigoPartido, estado }) {
+  static async revisarReporte({ idCampeonato, codigoPartido, estado, motivo }) {
     const [result] = await db.pitar.execute(
       `UPDATE partido_reportes
           SET estado = ?, fecha_revision = CURRENT_TIMESTAMP
@@ -110,30 +114,59 @@ export class EvidenciaModel {
     if (!result || result.affectedRows === 0) return null;
     await db.pitar.execute(
       `UPDATE partido_evidencias
-          SET revisada = 1, estado_revision = ?
+          SET revisada = 1, estado_revision = ?, motivo_rechazo = ?,
+              fecha_revision = CURRENT_TIMESTAMP
         WHERE id_campeonato = ? AND codigo_partido = ?`,
-      [estado, idCampeonato, codigoPartido],
+      [estado, estado === "Rechazado" ? (motivo ?? null) : null, idCampeonato, codigoPartido],
     );
     return this.getReporte({ idCampeonato, codigoPartido });
+  }
+
+  // Reenvío tras una devolución: el reporte Rechazado vuelve a EnRevision y
+  // espera al REV de nuevo. Devuelve null si ya no estaba Rechazado.
+  static async reenviarReporte({ idCampeonato, codigoPartido, idEmpleadoEnvio }) {
+    const [result] = await db.pitar.execute(
+      `UPDATE partido_reportes
+          SET estado = 'EnRevision', fecha_envio = CURRENT_TIMESTAMP,
+              fecha_revision = NULL, id_empleado_envio = ?
+        WHERE id_campeonato = ? AND codigo_partido = ? AND estado = 'Rechazado'`,
+      [idEmpleadoEnvio ?? null, idCampeonato, codigoPartido],
+    );
+    if (!result || result.affectedRows === 0) return null;
+    return this.getReporte({ idCampeonato, codigoPartido });
+  }
+
+  // Estado del reporte por partido de un campeonato: alimenta la cola del REV
+  // (EnRevision) y el historial (Aprobado/Rechazado).
+  static async getReportesDeCampeonato(idCampeonato) {
+    const [rows] = await db.pitar.query(
+      `SELECT codigo_partido, estado
+         FROM partido_reportes
+        WHERE id_campeonato = ?`,
+      [idCampeonato],
+    );
+    return rows;
   }
 
   // Decide one attachment: stores its `estado_revision`, marks it `revisada`
   // and recomputes the report state from the whole set of attachments.
   // Returns null when that attachment is not loaded.
-  static async revisarEvidencia({ idCampeonato, codigoPartido, tipo, estado }) {
+  static async revisarEvidencia({ idCampeonato, codigoPartido, tipo, estado, motivo }) {
     const antes = await this.listarPorPartido({ idCampeonato, codigoPartido });
     if (!antes.some((fila) => fila.tipo === tipo)) return null;
 
+    const motivoRechazo = estado === "Rechazado" ? (motivo ?? null) : null;
     await db.pitar.execute(
       `UPDATE partido_evidencias
-          SET estado_revision = ?, revisada = 1
+          SET estado_revision = ?, revisada = 1, motivo_rechazo = ?,
+              fecha_revision = CURRENT_TIMESTAMP
         WHERE id_campeonato = ? AND codigo_partido = ? AND tipo = ?`,
-      [estado, idCampeonato, codigoPartido, tipo],
+      [estado, motivoRechazo, idCampeonato, codigoPartido, tipo],
     );
 
     const filas = antes.map((fila) =>
       fila.tipo === tipo
-        ? { ...fila, estado_revision: estado, revisada: true }
+        ? { ...fila, estado_revision: estado, revisada: true, motivo_rechazo: motivoRechazo }
         : fila,
     );
     const estadoReporte = await this.derivarEstadoReporte({

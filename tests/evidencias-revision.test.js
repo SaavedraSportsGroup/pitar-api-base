@@ -16,6 +16,8 @@ const { evidencias, usuarios, pool } = vi.hoisted(() => ({
     revisarReporte: vi.fn(),
     revisarEvidencia: vi.fn(),
     derivarEstadoReporte: vi.fn(),
+    getReportesDeCampeonato: vi.fn(),
+    reenviarReporte: vi.fn(),
     getArchivo: vi.fn(),
     getPartidoInfo: vi.fn(),
     resultadoSubido: vi.fn(),
@@ -90,6 +92,7 @@ const getArchivo = (token, tipo) =>
 beforeEach(() => {
   vi.clearAllMocks();
   evidencias.getReporte.mockResolvedValue({ id: 1, estado: "EnRevision" });
+  evidencias.getReportesDeCampeonato.mockResolvedValue([]);
   evidencias.getArchivo.mockResolvedValue(undefined);
   evidencias.revisarEvidencia.mockResolvedValue(null);
   pool.siscamp.mockResolvedValue([[], []]);
@@ -149,18 +152,52 @@ describe("módulo Evidencias — campeonatos y partidos Jugado", () => {
     pool.siscamp
       .mockResolvedValueOnce([[{ "1": 1 }], []])
       .mockResolvedValueOnce([[jugado], []]);
+    evidencias.getReportesDeCampeonato.mockResolvedValue([
+      { codigo_partido: "MAYM01", estado: "EnRevision" },
+    ]);
     const token = entrar(ADM, ["ADM"]);
 
     const res = await getPartidosJugados(token);
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual([jugado]);
+    expect(res.body).toEqual([{ ...jugado, estado_evidencias: "EnRevision" }]);
     const [sqlPartidos, paramsPartidos] = pool.siscamp.mock.calls[1];
     const consulta = sqlPartidos.replace(/\s+/g, " ");
     expect(consulta).toContain("FROM v_partidos v");
     expect(consulta).toContain("v.Estado = 'Jugado'");
     expect(consulta).toContain("v.IdCamp = ?");
     expect(paramsPartidos).toEqual([26]);
+  });
+
+  it("el historial devuelve solo los partidos ya revisados (Aprobado o Rechazado)", async () => {
+    const partido = (codigo) => ({ id_campeonato: 26, codigo, estado: "Jugado" });
+    pool.siscamp
+      .mockResolvedValueOnce([[{ "1": 1 }], []])
+      .mockResolvedValueOnce([[partido("MAYM01"), partido("MAYM02"), partido("MAYM03")], []]);
+    evidencias.getReportesDeCampeonato.mockResolvedValue([
+      { codigo_partido: "MAYM01", estado: "EnRevision" },
+      { codigo_partido: "MAYM02", estado: "Aprobado" },
+      { codigo_partido: "MAYM03", estado: "Rechazado" },
+    ]);
+    const token = entrar(ADM, ["ADM"]);
+
+    const cola = await getPartidosJugados(token);
+    expect(cola.body.map((p) => [p.codigo, p.estado_evidencias])).toEqual([
+      ["MAYM01", "EnRevision"],
+    ]);
+
+    pool.siscamp
+      .mockResolvedValueOnce([[{ "1": 1 }], []])
+      .mockResolvedValueOnce([[partido("MAYM01"), partido("MAYM02"), partido("MAYM03")], []]);
+
+    const historial = await request(app)
+      .get("/api/evidencias/campeonatos/26/partidos?estado=historial")
+      .set("Authorization", `Bearer ${token}`);
+    expect(historial.status).toBe(200);
+    expect(historial.body.map((p) => [p.codigo, p.estado_evidencias])).toEqual([
+      ["MAYM02", "Aprobado"],
+      ["MAYM03", "Rechazado"],
+    ]);
   });
 
   it("400 con id inválido y 404 si el campeonato no existe", async () => {
@@ -220,6 +257,7 @@ describe("PATCH /api/partidos/:id/:codigo/evidencias/:tipo/revision", () => {
         tipo: "PLANILLA",
         estado_revision: "Aprobado",
         revisada: true,
+        motivo_rechazo: null,
         estadoReporte: "EnRevision",
       });
       expect(evidencias.revisarEvidencia).toHaveBeenCalledWith({
@@ -227,6 +265,7 @@ describe("PATCH /api/partidos/:id/:codigo/evidencias/:tipo/revision", () => {
         codigoPartido: "MAYM01",
         tipo: "PLANILLA",
         estado: "Aprobado",
+        motivo: null,
       });
     }
 
@@ -237,10 +276,57 @@ describe("PATCH /api/partidos/:id/:codigo/evidencias/:tipo/revision", () => {
       estadoReporte: "Rechazado",
     });
     const token = entrar(ADM, ["ADM"]);
-    const rechazo = await revisarAnexo(token, "foto", { estado: "Rechazado" });
+    const rechazo = await revisarAnexo(token, "foto", {
+      estado: "Rechazado",
+      motivo: "La foto está borrosa",
+    });
     expect(rechazo.status).toBe(200);
     expect(rechazo.body.estado_revision).toBe("Rechazado");
     expect(rechazo.body.estadoReporte).toBe("Rechazado");
+    expect(evidencias.revisarEvidencia).toHaveBeenLastCalledWith({
+      idCampeonato: 26,
+      codigoPartido: "MAYM01",
+      tipo: "FOTO",
+      estado: "Rechazado",
+      motivo: "La foto está borrosa",
+    });
+  });
+
+  it("rechazar exige motivo y el aprobado no se puede cambiar", async () => {
+    const token = entrar(REV, ["REV"]);
+
+    const sinMotivo = await revisarAnexo(token, "FOTO", { estado: "Rechazado" });
+    expect(sinMotivo.status).toBe(400);
+    expect(sinMotivo.body).toEqual({
+      message: "El motivo del rechazo es obligatorio.",
+    });
+
+    const largo = await revisarAnexo(token, "FOTO", {
+      estado: "Rechazado",
+      motivo: "x".repeat(301),
+    });
+    expect(largo.status).toBe(400);
+    expect(largo.body).toEqual({
+      message: "El motivo del rechazo no puede superar 300 caracteres.",
+    });
+
+    evidencias.getReporte.mockResolvedValue({ id: 1, estado: "Aprobado" });
+    const aprobado = await revisarAnexo(token, "FOTO", {
+      estado: "Rechazado",
+      motivo: "La foto está borrosa",
+    });
+    expect(aprobado.status).toBe(409);
+    expect(aprobado.body).toEqual({
+      message: "La revisión ya fue aprobada; no se puede cambiar.",
+    });
+
+    evidencias.getReporte.mockResolvedValue({ id: 1, estado: "Rechazado" });
+    const devuelta = await revisarAnexo(token, "FOTO", { estado: "Aprobado" });
+    expect(devuelta.status).toBe(409);
+    expect(devuelta.body).toEqual({
+      message: "La revisión fue devuelta a los actuantes; espera el reenvío.",
+    });
+    expect(evidencias.revisarEvidencia).not.toHaveBeenCalled();
   });
 
   it("403 para un rol fuera de ADM/GER/REV", async () => {
@@ -385,9 +471,11 @@ describe("modelo — revisión por anexo y descarga del archivo", () => {
     const [sqlAnexo, paramsAnexo] = pool.execute.mock.calls[0];
     const consultaAnexo = sqlAnexo.replace(/\s+/g, " ");
     expect(consultaAnexo).toContain("UPDATE partido_evidencias");
-    expect(consultaAnexo).toContain("SET estado_revision = ?, revisada = 1");
+    expect(consultaAnexo).toContain(
+      "SET estado_revision = ?, revisada = 1, motivo_rechazo = ?",
+    );
     expect(consultaAnexo).toContain("tipo = ?");
-    expect(paramsAnexo).toEqual(["Aprobado", 26, "MAYM01", "FOTO"]);
+    expect(paramsAnexo).toEqual(["Aprobado", null, 26, "MAYM01", "FOTO"]);
     const [sqlReporte, paramsReporte] = pool.execute.mock.calls[1];
     expect(sqlReporte.replace(/\s+/g, " ")).toContain("UPDATE partido_reportes");
     expect(paramsReporte).toEqual(["Aprobado", "Aprobado", 26, "MAYM01"]);

@@ -20,6 +20,7 @@ const {
   evidencias: {
     listarPorPartido: vi.fn(),
     upsertEvidencia: vi.fn(),
+    getArchivo: vi.fn(),
     getReporte: vi.fn(),
     crearReporte: vi.fn(),
     revisarReporte: vi.fn(),
@@ -393,12 +394,53 @@ describe("POST /api/partidos/:id/:codigo/evidencias", () => {
     expect(evidencias.upsertEvidencia).not.toHaveBeenCalled();
   });
 
+  it("la planilla en imagen se guarda comprimida como JPEG", async () => {
+    const token = entrar(ADM, ["ADM"]);
+
+    const res = await subir(token, "PLANILLA", pngChico, "image/png", "scan.png");
+
+    expect(res.status).toBe(201);
+    expect(res.body.evidencia).toMatchObject({
+      tipo: "PLANILLA",
+      nombre_archivo: "planilla-26-MAYM01.jpg",
+    });
+    const args = evidencias.upsertEvidencia.mock.calls[0][0];
+    expect(args.nombreArchivo).toBe("planilla-26-MAYM01.jpg");
+    expect(args.archivo[0]).toBe(0xff);
+    expect(args.archivo[1]).toBe(0xd8);
+    expect(args.archivo.length).toBeLessThanOrEqual(MAX_EVIDENCIA_SIZE);
+  });
+
+  it("400 si la imagen no se puede procesar", async () => {
+    const token = entrar(ADM, ["ADM"]);
+
+    const res = await subir(
+      token,
+      "PLANILLA",
+      Buffer.from("no es una imagen"),
+      "image/png",
+      "scan.png",
+    );
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ message: "No se pudo procesar la imagen" });
+    expect(evidencias.upsertEvidencia).not.toHaveBeenCalled();
+  });
+
   it("400 con tipo de archivo que no corresponde al tipo de evidencia", async () => {
     const token = entrar(ADM, ["ADM"]);
 
-    const planillaMala = await subir(token, "PLANILLA", pngChico, "image/png", "f.png");
+    const planillaMala = await subir(
+      token,
+      "PLANILLA",
+      Buffer.from("texto plano"),
+      "text/plain",
+      "scan.txt",
+    );
     expect(planillaMala.status).toBe(400);
-    expect(planillaMala.body).toEqual({ message: "Solo se permiten archivos PDF" });
+    expect(planillaMala.body).toEqual({
+      message: "Solo se permiten archivos PDF o imágenes JPG, PNG, WEBP o GIF",
+    });
 
     const fotoMala = await subir(token, "FOTO", PDF, "application/pdf", "f.pdf");
     expect(fotoMala.status).toBe(400);
@@ -406,6 +448,77 @@ describe("POST /api/partidos/:id/:codigo/evidencias", () => {
       message: "Solo se permiten imágenes JPG, PNG, WEBP o GIF",
     });
     expect(evidencias.upsertEvidencia).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/partidos/:id/:codigo/evidencias/:tipo/archivo", () => {
+  it("sirve el archivo con el Content-Type del formato guardado", async () => {
+    const token = entrar(ADM, ["ADM"]);
+
+    evidencias.getArchivo.mockResolvedValue({
+      nombre_archivo: "planilla-26-MAYM01.jpg",
+      archivo: Buffer.from([0xff, 0xd8]),
+    });
+    const imagen = await request(app)
+      .get(`${BASE}/PLANILLA/archivo`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(imagen.status).toBe(200);
+    expect(imagen.headers["content-type"]).toContain("image/jpeg");
+    expect(imagen.headers["content-disposition"]).toContain(
+      'filename="planilla-26-MAYM01.jpg"',
+    );
+
+    evidencias.getArchivo.mockResolvedValue({
+      nombre_archivo: "planilla-26-MAYM01.pdf",
+      archivo: PDF,
+    });
+    const pdf = await request(app)
+      .get(`${BASE}/PLANILLA/archivo`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers["content-type"]).toContain("application/pdf");
+    expect(pdf.headers["content-disposition"]).toContain(
+      'filename="planilla-26-MAYM01.pdf"',
+    );
+  });
+
+  it("el árbitro actuante confirmado lee el archivo y otro árbitro no", async () => {
+    evidencias.getArchivo.mockResolvedValue({
+      nombre_archivo: "planilla-26-MAYM01.jpg",
+      archivo: Buffer.from([0xff, 0xd8]),
+    });
+    evidencias.getActuante.mockResolvedValue([
+      { id: 1, id_arbitro_des: 9, id_arbitro_act: null, estado_confirmacion: "Confirmado" },
+    ]);
+    const token = entrar(ARB, ["ARB"]);
+
+    const propio = await request(app)
+      .get(`${BASE}/PLANILLA/archivo`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(propio.status).toBe(200);
+    expect(propio.headers["content-type"]).toContain("image/jpeg");
+
+    evidencias.getActuante.mockResolvedValue([]);
+    const ajeno = await request(app)
+      .get(`${BASE}/PLANILLA/archivo`)
+      .set("Authorization", `Bearer ${entrar(ARB_OTRO, ["ARB"])}`);
+
+    expect(ajeno.status).toBe(403);
+    expect(ajeno.body).toEqual({ message: DENY_MESSAGE });
+
+    // Un actuante que todavía no confirmó su designación tampoco lee el archivo.
+    evidencias.getActuante.mockResolvedValue([
+      { id: 1, id_arbitro_des: 9, id_arbitro_act: null, estado_confirmacion: "Pendiente" },
+    ]);
+    const sinConfirmar = await request(app)
+      .get(`${BASE}/PLANILLA/archivo`)
+      .set("Authorization", `Bearer ${entrar(ARB, ["ARB"])}`);
+
+    expect(sinConfirmar.status).toBe(403);
+    expect(sinConfirmar.body).toEqual({ message: DENY_MESSAGE });
   });
 });
 

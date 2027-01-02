@@ -14,6 +14,9 @@ const canReadEvidencias = requireRole("ADM", "GER", "SUP", "ARB", "REV");
 const canUploadEvidencias = requireRole("ADM", "GER", "ARB");
 const canReviewEvidencias = requireRole("REV");
 const canReviewAnexos = requireRole("ADM", "GER", "REV");
+// El anexo lo leen los revisores y el árbitro: el controlador exige que el ARB
+// sea actuante confirmado del partido.
+const canLeerAnexo = requireRole("ADM", "GER", "REV", "ARB");
 
 const partidoRouter = Router();
 
@@ -62,7 +65,7 @@ partidoRouter.patch(
 partidoRouter.get(
   "/:idCampeonato/:codigo/evidencias/:tipo/archivo",
   AuthMiddleware,
-  canReviewAnexos,
+  canLeerAnexo,
   EvidenciaController.archivo,
 );
 

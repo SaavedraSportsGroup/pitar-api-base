@@ -33,9 +33,9 @@ describe.skipIf(!conBase)("PagoModel: SQL real contra la base", () => {
   let idPago;
   let anioCampeonato;
 
-  const clavesTarifa = [
-    { id_campeonato: 0, id_funcion: 0 },
-  ];
+  // Se llena en beforeAll con las claves que el test escribe; vacío hasta
+  // entonces, así un fallo temprano de beforeAll no borra filas ajenas.
+  const clavesTarifa = [];
   let tarifasPrevias = [];
 
   const limpiar = async () => {
